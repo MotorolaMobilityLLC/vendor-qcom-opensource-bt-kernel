@@ -28,6 +28,7 @@
 #endif
 #define CREATE_TRACE_POINTS
 #include "spi-cnss-trace.h"
+#include <linux/vmalloc.h>
 
 #define WRITE_RETRY 2
 #define DATA_BYTES_PER_LINE 32
@@ -42,6 +43,11 @@ bool protocol_switch_request = false;
 bool notify_proto_switch_pending = false;
 struct spi_cnss_user *switch_usr;
 
+/* Global memory regions for DDR dumps */
+void *spi_cnss_mem_base;
+/*Total 10 MB for ddr dumps*/
+#define TOTAL_MEM_SIZE (10 * 1024 * 1024)
+#define HCI_PACKET_TYPE_CRASH_EVT 0xBB
 
 #define CONFIG_SLEEP
 #define CONFIG_AGGRESSIVE_SLEEP
@@ -2198,6 +2204,174 @@ end:
 	return ret;
 }
 
+/**
+ * validate_dump_header_size: Validate minimum size for header
+ * @spi_drv: pointer to main spi_cnss struct
+ * @data_len: length of data received
+ * return: zero if valid, -EINVAL otherwise
+ */
+static int validate_dump_header_size(struct spi_cnss_priv *spi_drv, u32 data_len)
+{
+	if (data_len < sizeof(struct kernel_dump_header)) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: Data too small for header\n", __func__);
+		return -EINVAL;
+	}
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Header size validation passed\n", __func__);
+	return 0;
+}
+/**
+ * validate_dump_magic_and_version: Validate magic number and version
+ * @spi_drv: pointer to main spi_cnss struct
+ * @header: pointer to dump header
+ * return: zero if valid, -EINVAL otherwise
+ */
+static int validate_dump_magic_and_version(struct spi_cnss_priv *spi_drv,
+                                            struct kernel_dump_header *header)
+{
+    if (header->magic != KERNEL_DUMP_MAGIC) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: Invalid magic number: 0x%08X, expected: 0x%08X\n",
+			__func__, header->magic, KERNEL_DUMP_MAGIC);
+		return -EINVAL;
+    }
+    if (header->version != KERNEL_DUMP_VERSION) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: Unsupported version: %d, expected: %d\n",
+			__func__, header->version, KERNEL_DUMP_VERSION);
+		return -EINVAL;
+    }
+
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Magic and version validation passed - Magic: 0x%08X, Version: %d\n",
+	             __func__, header->magic, header->version);
+	return 0;
+}
+
+/**
+ * validate_dump_total_size: Validate total dump size
+ * @spi_drv: pointer to main spi_cnss struct
+ * @data_len: length of data received
+ * @header: pointer to dump header
+ * return: zero if valid, -EINVAL otherwise
+ */
+static int validate_dump_total_size(struct spi_cnss_priv *spi_drv,
+                                     u32 data_len,
+                                     struct kernel_dump_header *header)
+{
+	u32 header_size = sizeof(struct kernel_dump_header);
+	u32 metadata_size = header->num_files * sizeof(struct kernel_dump_file_entry);
+	u32 expected_size = header->total_dump_size;
+
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Validating size - Received: %u, Expected: %u, Max: %d\n",
+	             __func__, data_len, expected_size, TOTAL_MEM_SIZE);
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Header: %u, Metadata: %u, Data: %u\n",
+	             __func__, header_size, metadata_size, expected_size - header_size - metadata_size);
+	if (data_len != expected_size) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: Invalid total size: received %u, expected %u\n",
+		             __func__, data_len, expected_size);
+		return -EINVAL;
+	}
+
+	if (data_len > TOTAL_MEM_SIZE) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: Structured dump too large: %u bytes, max: %d bytes\n",
+		             __func__, data_len, TOTAL_MEM_SIZE);
+		return -EINVAL;
+	}
+
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Size validation passed\n", __func__);
+	return 0;
+}
+
+/**
+ * log_dump_file_metadata: Log individual file information
+ * @spi_drv: pointer to main spi_cnss struct
+ * @data_buf: pointer to dump data buffer
+ * @header: pointer to dump header
+ * return: void
+ */
+static void log_dump_file_metadata(struct spi_cnss_priv *spi_drv,
+                                    void *data_buf,
+                                    struct kernel_dump_header *header)
+{
+	struct kernel_dump_file_entry *file_entries;
+	u32 header_size = sizeof(struct kernel_dump_header);
+	int i;
+	file_entries = (struct kernel_dump_file_entry *)((u8 *)data_buf + header_size);
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Valid structured dump - Magic: 0x%08X, Version: %d, Files: %d, Total size: %llu\n",
+	             __func__, header->magic, header->version, header->num_files, header->total_dump_size);
+	for (i = 0; i < header->num_files; i++) {
+		SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: File %d: %s, size: %llu bytes, offset: %llu, status: %u\n",
+			__func__, i, file_entries[i].file_name,
+			file_entries[i].file_size, file_entries[i].file_offset, file_entries[i].status);
+	}
+}
+/**
+ * store_dump_to_ddr: Store structured dump to DDR memory
+ * @spi_drv: pointer to main spi_cnss struct
+ * @data_buf: pointer to dump data buffer
+ * @data_len: length of data to store
+ * return: zero on success
+ */
+static int store_dump_to_ddr(struct spi_cnss_priv *spi_drv,
+                              void *data_buf,
+                              u32 data_len)
+{
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Storing dump to DDR memory at %p\n",
+	             __func__, spi_cnss_mem_base);
+	memcpy(spi_cnss_mem_base, data_buf, data_len);
+
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Structured dump stored successfully at %p, size: %u bytes\n",
+	             __func__, spi_cnss_mem_base, data_len);
+
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Global dump pointer available for external tools at: %p\n",
+	             __func__, spi_cnss_mem_base);
+
+	return 0;
+}
+/**
+ * spi_cnss_handle_ddr_dump_write: Handle DDR dump write request
+ * @spi_drv: pointer to main spi_cnss struct
+ * @user_req: pointer to user request
+ * @data_buf: pointer to dump data buffer
+ * return: data length on success, negative error code otherwise
+ */
+static int spi_cnss_handle_ddr_dump_write(struct spi_cnss_priv *spi_drv,
+                                          struct spi_usr_request *user_req,
+                                          void *data_buf)
+{
+	struct kernel_dump_header *header;
+	int ret;
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: ========== %s: Processing structured dump, size: %u bytes ==========\n",
+	             __func__, user_req->data_len);
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 1 - Validating header size\n", __func__);
+	ret = validate_dump_header_size(spi_drv, user_req->data_len);
+	if (ret < 0) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: FAILED at step 1 - header size validation\n", __func__);
+		return ret;
+	}
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 2 - Parsing header\n", __func__);
+	header = (struct kernel_dump_header *)data_buf;
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 3 - Validating magic and version\n", __func__);
+	ret = validate_dump_magic_and_version(spi_drv, header);
+	if (ret < 0) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: FAILED at step 3 - magic/version validation\n", __func__);
+		return ret;
+	}
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 4 - Validating total size\n", __func__);
+	ret = validate_dump_total_size(spi_drv, user_req->data_len, header);
+	if (ret < 0) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: FAILED at step 4 - total size validation\n", __func__);
+		return ret;
+	}
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 5 - Storing dump to DDR memory\n", __func__);
+	ret = store_dump_to_ddr(spi_drv, data_buf, user_req->data_len);
+	if (ret < 0) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: FAILED at step 5 - storing to DDR\n", __func__);
+		return ret;
+	}
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 6 - Logging file metadata\n", __func__);
+	log_dump_file_metadata(spi_drv, data_buf, header);
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: ========== %s: SUCCESS - Dump processing completed, returned: %u bytes ==========\n",
+	             __func__, user_req->data_len);
+	return user_req->data_len;
+}
 static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t len, loff_t *f_pos)
 {
 	struct spi_cnss_priv *spi_drv;
@@ -2259,6 +2433,11 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 			return -EFAULT;
 		}
 		user_req->data_buf = data_buf;
+		if (user_req->proto_ind == HCI_PACKET_TYPE_CRASH_EVT) {
+			spi_cnss_handle_ddr_dump_write(spi_drv, user_req, data_buf);
+			spi_cnss_kfree(spi_drv, (void **)&data_buf);
+			return len;
+		}
 		spi_cnss_prepare_data_log(spi_drv, "spi write", (char *)data_buf,
 								user_req->data_len, 0, user_req->data_len);
 	} else if (user_req->cmd == SRESET) {
@@ -2614,6 +2793,17 @@ error_class_create:
 	unregister_chrdev_region(MKDEV(spi_cnss_cdev_major, 0), MINORMASK);
 	return ret;
 }
+static int spi_cnss_alloc_memory_regions_for_ddr_dumps(struct spi_cnss_priv *spi_drv)
+{
+	spi_cnss_mem_base = vmalloc(TOTAL_MEM_SIZE);
+	if (!spi_cnss_mem_base) {
+		SPI_CNSS_ERR(spi_drv, "%s Failed to allocate 5MB memory buffer for structured DDR dumps\n", __func__);
+		return -ENOMEM;
+	}
+	SPI_CNSS_DBG(spi_drv, "%s Structured DDR dump memory allocated: %d MB at %p\n",
+	        __func__, TOTAL_MEM_SIZE / (1024 * 1024), spi_cnss_mem_base);
+	return 0;
+}
 static int spi_cnss_probe(struct spi_device *spi)
 {
 	struct spi_cnss_priv *spi_drv;
@@ -2636,6 +2826,11 @@ static int spi_cnss_probe(struct spi_device *spi)
 	spi_drv->dev = &spi->dev;
 	node = spi_drv->spi->dev.of_node;
 	spi_drv->ipc_log_enable = true;
+	ret = spi_cnss_alloc_memory_regions_for_ddr_dumps(spi_drv);
+	if (ret < 0) {
+		return ret;
+	}
+	spi_drv->ddr_dump_region_index = 0;
 	SPI_CNSS_DBG(spi_drv, "%s PID =%d\n", __func__, current->pid);
 	spi_drv->gpio = of_get_named_gpio(node, "qcom,irq-gpio", 0);
 	SPI_CNSS_DBG(spi_drv, "%s: gpio = %d\n",__func__, spi_drv->gpio);
@@ -2745,6 +2940,9 @@ static void spi_cnss_remove(struct spi_device *spi)
 
 	spi_drv = spi_get_drvdata(spi);
 	SPI_CNSS_DBG(spi_drv, "%s PID =%d\n", __func__, current->pid);
+	if (spi_cnss_mem_base) {
+		vfree(spi_cnss_mem_base);
+	}
 #ifdef CONFIG_SLEEP
 	pm_runtime_disable(spi_drv->dev);
 #endif
