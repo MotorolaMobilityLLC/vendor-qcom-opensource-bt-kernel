@@ -38,7 +38,6 @@
 #include <linux/pinctrl/machine.h>
 #include <linux/pinctrl/pinctrl.h>
 #include <linux/version.h>
-
 #include "btpower.h"
 #ifdef CONFIG_FMD_ENABLE
 #include "cnss_utils.h"
@@ -825,6 +824,119 @@ static int bt_resetb_operation(int resetb)
 	return rc;
 }
 
+void bt_configure_wake_capable(struct device_node *child)
+{
+	u32 gpio_id, i;
+	int gpio_id_n;
+	int ret;
+	gpio_id_n = of_property_count_u32_elems(child, "mpm_wake_set_gpios");
+	if (gpio_id_n > 0) {
+		pr_err("Num of GPIOs to be setup for interrupt wakeup capable: %d\n",
+			     gpio_id_n);
+		for (i = 0; i < gpio_id_n; i++) {
+			ret = of_property_read_u32_index(child,
+							 "mpm_wake_set_gpios",
+							 i, &gpio_id);
+			if (ret) {
+				pr_err("Failed to read gpio_id at index: %d\n", i);
+				continue;
+			}
+
+			ret = msm_gpio_mpm_wake_set(gpio_id, 1);
+			if (ret < 0) {
+				pr_err("Failed to setup gpio_id: %d as interrupt wakeup capable, ret: %d\n",
+					     gpio_id, ret);
+			} else {
+				pr_err("gpio_id: %d successfully setup for interrupt wakeup capable\n",
+					     gpio_id);
+			}
+		}
+	} else {
+		pr_err("No GPIOs to be setup for interrupt wakeup capable\n");
+	}
+}
+
+static int bt_xmem_configure_gpio(int on)
+{
+	int rc = 0;
+	struct device_node *child;
+	int bt_reset_gpio = pwr_data->bt_gpio_sys_rst;
+	int wl_reset_gpio = pwr_data->wl_gpio_sys_rst;
+	int bt_sw_ctrl_gpio  =  pwr_data->bt_gpio_sw_ctrl;
+
+	if (on) {
+		if (pwr_data->pdev->dev.of_node) {	
+			child = pwr_data->pdev->dev.of_node;
+			bt_configure_wake_capable(child);
+		}
+		rc = gpio_request(bt_reset_gpio, "bt_sys_rst_n");
+		if (rc) {
+			pr_err("%s: unable to request gpio %d (%d)\n",
+					__func__, bt_reset_gpio, rc);
+			return rc;
+		}
+
+		pr_err("%s: pulling BT_EN GPIO to high", __func__);
+		rc = gpio_direction_output(bt_reset_gpio, 0);
+		if (rc) {
+			pr_err("%s: Unable to set direction\n", __func__);
+			return rc;
+		}
+		msleep(50);
+
+		pr_err("%s: pulling BT_EN GPIO to high", __func__);
+		rc = gpio_direction_output(bt_reset_gpio, 1);
+		if (rc) {
+			pr_err("%s: Unable to set direction\n", __func__);
+			return rc;
+		}
+		msleep(100);
+		if (wl_reset_gpio >= 0) {
+			rc = gpio_request(wl_reset_gpio, "wlan_en_gpio_n");
+			if (rc) {
+				pr_err("unable to request gpio %d (%d)\n", pwr_data->wl_gpio_sys_rst, rc);
+				return rc;
+			}
+
+			pr_err("%s: pulling WLAN GPIO to low", __func__);
+			rc = gpio_direction_output(wl_reset_gpio, 0);
+			if (rc) {
+				pr_err("Unable to set direction\n");
+				return rc;
+			}
+
+			msleep(50);
+			pr_err("%s: pulling WLAN GPIO to high", __func__);
+			rc = gpio_direction_output(wl_reset_gpio, 1);
+			if (rc) {
+				pr_err("Unable to set direction\n");
+				return rc;
+			}
+			msleep(50);
+		}
+		pr_err("%s BT_EN gpio state %d", __func__, gpio_get_value(bt_reset_gpio));
+		if (wl_reset_gpio >= 0)
+			pr_err("%s WLAN_EN gpio state %d", __func__, gpio_get_value(wl_reset_gpio));
+	} else {
+		gpio_set_value(bt_reset_gpio, 0);
+		if (wl_reset_gpio >= 0)
+			gpio_set_value(wl_reset_gpio, 0);
+		msleep(100);
+		if (wl_reset_gpio >=0) {
+			gpio_free(wl_reset_gpio);
+		}
+		pr_info("BT-OFF:bt-reset-gpio(%d) value(%d)\n",
+			bt_reset_gpio, gpio_get_value(bt_reset_gpio));
+		if (bt_sw_ctrl_gpio >= 0) {
+			pr_info("BT-OFF:bt-sw-ctrl-gpio(%d) value(%d)\n",
+				bt_sw_ctrl_gpio,
+				gpio_get_value(bt_sw_ctrl_gpio));
+		}
+
+	}
+	return rc;
+}
+
 static int bt_configure_gpios(int on)
 {
 	int rc = 0;
@@ -1097,6 +1209,16 @@ static int bt_regulators_pwr(int pwr_state)
 					bt_configure_gpios(POWER_DISABLE);
 			}
 		}
+		//wlan gpio off
+		if (pwr_data->wl_gpio_sys_rst > 0) {
+			if (pwr_data->bt_sec_hw_disable) {
+				pr_err("%s: secure hw mode on, not allowed to access gpio",
+					__func__);
+			}else {
+				if (!get_fmd_mode())
+					bt_configure_gpios(POWER_DISABLE);
+			}
+		}
 gpio_fail:
 		if (!get_fmd_mode()) {
 			if (pwr_data->bt_gpio_sys_rst > 0)
@@ -1255,7 +1377,11 @@ static int platform_regulators_pwr(int pwr_state)
 						regulator_get_voltage(platform_vregs->reg);
 			}
 		}
-		rc = bt_configure_gpios(POWER_ENABLE);
+		if(pwr_data->is_xmem_enabled) {
+			rc = bt_xmem_configure_gpio(POWER_ENABLE);
+		} else {
+			rc = bt_configure_gpios(POWER_ENABLE);
+		}
 		if (rc < 0) {
 			pr_err("%s: bt_power gpio config failed\n",
 				__func__);
@@ -1264,7 +1390,11 @@ static int platform_regulators_pwr(int pwr_state)
 		break;
 	case POWER_DISABLE:
 		if (!get_fmd_mode()) {
-			rc = bt_configure_gpios(POWER_DISABLE);
+			if(pwr_data->is_xmem_enabled) {
+				rc = bt_xmem_configure_gpio(POWER_DISABLE);
+			} else {
+				rc = bt_configure_gpios(POWER_DISABLE);
+			}
 			if (rc < 0) {
 				pr_err("%s: bt_power gpio config failed\n",
 					__func__);
@@ -3082,12 +3212,20 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			ret = -EFAULT;
 		}
 		break;
-
+	case BT_CMD_XMEM_ENABLED: {
+		pr_info("%s: Setting xmem flag to %d", __func__, (int)arg);
+		if((int)arg == 1)
+			pwr_data->is_xmem_enabled = true;
+		else
+			pwr_data->is_xmem_enabled = false;
+		break;
+	}
 	default:
 		return -ENOIOCTLCMD;
 	}
 	return ret;
 }
+
 static struct platform_driver bt_power_driver = {
 	.probe = bt_power_probe,
 	.remove = bt_power_remove,
