@@ -34,6 +34,9 @@ ifeq ($(CONFIG_THQSPI_PROTO),m)
 KBUILD_CPPFLAGS += -DCONFIG_THQSPI_PROTO
 endif
 
+ifeq ($(CONFIG_BT_SPI_PROTOCOL), m)
+KBUILD_CPPFLAGS += -DCONFIG_BT_SPI_PROTOCOL
+endif
 obj-$(CONFIG_MSM_BT_POWER) += pwr/
 obj-$(CONFIG_BTFM_SLIM) += slimbus/
 obj-$(CONFIG_I2C_RTC6226_QCA) += rtc6226/
@@ -42,3 +45,4 @@ obj-$(CONFIG_SLIM_BTFM_CODEC) += slimbus/
 obj-$(CONFIG_BTFM_SWR) += soundwire/
 obj-$(CONFIG_SPI_CNSS_PROTO) += spi/
 obj-$(CONFIG_THQSPI_PROTO) += thq-spi/
+obj-$(CONFIG_BT_SPI_PROTOCOL) += btspi/
