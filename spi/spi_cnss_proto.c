@@ -1616,9 +1616,9 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 			SPI_CNSS_INFO(spi_drv, "%s: irq enabled\n",__func__);
 			ret = spi_cnss_read_len(spi_drv);
 			if (ret < 0) {
-				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError read len retry failed\n",__func__);
 				spi_drv->ipc_log_enable = false;
 				mutex_unlock(&spi_drv->read_lock);
+				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError read len failed\n",__func__);
 				return ret;
 			}
 
