@@ -1752,6 +1752,10 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 				SPI_CNSS_DBG(spi_drv, "%s: irq gpio=%d\n",
 					  __func__, gpio_get_value(spi_drv->gpio));
 
+				if (spi_drv->irq_disabled) {
+					spi_drv->irq_disabled = false;
+					enable_irq(spi_drv->irq);
+				}
 				/*
 				 * Hard SPI bus error: bail immediately.
 				 * -EINVAL (invalid clen/hlen) is handled below.
@@ -1846,6 +1850,10 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 		} else {
 			spi_cnss_clear_irq(spi_drv);
 			SPI_CNSS_INFO(spi_drv, "%s: irq enabled\n",__func__);
+			if (spi_drv->irq_disabled) {
+				spi_drv->irq_disabled = false;
+				enable_irq(spi_drv->irq);
+			}
 			ret = spi_cnss_read_len(spi_drv);
 			if (ret < 0) {
 				spi_drv->ipc_log_enable = false;
@@ -2132,6 +2140,8 @@ static irqreturn_t spi_cnss_irq(int irq, void *data)
 		SPI_CNSS_INFO(spi_drv, "%s: stale irq.Igonore it \n",__func__);
 		return IRQ_HANDLED;
 	}
+	spi_drv->irq_disabled = true;
+	disable_irq_nosync(spi_drv->irq);
 	if (!spi_drv->client_init ||
 		spi_drv->client_state == AWAKE_PENDING) {
 		SPI_CNSS_INFO(spi_drv, "%s: power on ack\n",__func__);
@@ -2343,6 +2353,7 @@ static int spi_cnss_controller_init(struct spi_cnss_priv *spi_drv)
 	test_drv = spi_drv;
 	spi_stub_driver_reg_cb(notification_to_schedule_wq);
 #else
+	spi_drv->irq_disabled = false;
 	enable_irq(spi_drv->irq);
 	/*
 	 * Mark this IRQ as a wakeup source so the MSM GIC does not mask it
@@ -2352,7 +2363,7 @@ static int spi_cnss_controller_init(struct spi_cnss_priv *spi_drv)
 	 * spi_cnss_irq() being called.  enable_irq_wake() tells the kernel to
 	 * keep this IRQ unmasked in the GIC wakeup domain so it can wake the system.
 	 */
-	enable_irq_wake(spi_drv->irq);
+	//enable_irq_wake(spi_drv->irq);
 
 	if (gpio_get_value(spi_drv->gpio)) {
 		SPI_CNSS_ERR(spi_drv, "%s: irq gpio is high which should not suppose to be high",
@@ -2526,6 +2537,7 @@ static int spi_cnss_open(struct inode *inode, struct file *filp)
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError spi_cnss_controller_init failed\n", __func__);
 			spi_cnss_kfree(spi_drv, (void **)&spi_drv->client_irq_buf);
 			disable_irq(spi_drv->irq);
+			spi_drv->irq_disabled = true;
 			spi_drv->client_init = false;
 			spi_cnss_free_allocated_memory(spi_drv);
 			goto end;
@@ -3162,6 +3174,7 @@ static int spi_cnss_release(struct inode *inode, struct file *filp)
 		 */
 		disable_irq_wake(spi_drv->irq);
 		disable_irq(spi_drv->irq);
+		spi_drv->irq_disabled = true;
 		/*
 		 * For SPI V1 only: clear CLEN so the controller does not
 		 * attempt to send data after the host has closed the device.
@@ -3336,7 +3349,7 @@ static int spi_cnss_probe(struct spi_device *spi)
 	irq_set_status_flags(spi_drv->irq, IRQ_NOAUTOEN);
 	SPI_CNSS_DBG(spi_drv, "%s: device name = %s\n",__func__,dev_name(dev));
 	ret = devm_request_irq(dev, spi_drv->irq, spi_cnss_irq,
-				/*IRQF_TRIGGER_HIGH*/IRQF_TRIGGER_RISING, dev_name(dev), spi_drv);
+				IRQF_TRIGGER_HIGH | IRQF_ONESHOT, dev_name(dev), spi_drv);
 	if (ret) {
 		dev_err(dev, "IRQ request failed %d\n", ret);
 		return ret;
@@ -3586,6 +3599,7 @@ static int spi_cnss_runtime_suspend(struct device *dev)
 	}
 #endif
 	SPI_CNSS_ERR(spi_drv, "%s PID=%d\n", __func__, current->pid);
+	enable_irq_wake(spi_drv->irq);
 	return 0;
 }
 
@@ -3622,6 +3636,7 @@ static int spi_cnss_runtime_resume(struct device *dev)
 	return 0;
 #endif
 	SPI_CNSS_ERR(spi_drv, "%s PID=%d\n", __func__, current->pid);
+	disable_irq_wake(spi_drv->irq);
 	return 0;
 }
 

@@ -374,5 +374,6 @@ struct spi_cnss_priv {
 	 * the STALE_IRQ_FLAG_READ command in spi_cnss_read().
 	 */
 	atomic_t stale_irq_retry_fail_flag;
+	bool irq_disabled;
 };
 #endif //__LINUX_SPI_CNSS_PROTO_H
