@@ -3020,6 +3020,52 @@ int bt_kernel_panic(char *arg) {
 	return ret;
 }
 
+static void *btpower_copy_from_user(void __user *us_ptr, size_t us_size)
+{
+	void *kernel_mem;
+	size_t bytes_copied = 0;
+	size_t chunk_size;
+	int ret;
+
+	/* Allocate kernel memory */
+	kernel_mem = vmalloc(us_size);
+	if (!kernel_mem) {
+		pr_err("%s: Failed to allocate kernel memory of size %zu\n",
+			__func__, us_size);
+		return NULL;
+	}
+
+	memset(kernel_mem, 0, us_size);
+
+	pr_info("%s: Copying %zu bytes from user space in chunks\n",
+		__func__, us_size);
+
+	/* Copy data in chunks */
+	while (bytes_copied < us_size) {
+		chunk_size = min(us_size - bytes_copied, BTPOWER_COPY_CHUNK_SIZE);
+
+		ret = copy_from_user((char *)kernel_mem + bytes_copied,
+				     (char __user *)us_ptr + bytes_copied,
+				     chunk_size);
+		if (ret) {
+			pr_err("%s: Failed to copy chunk at offset %zu, %d bytes remaining\n",
+				__func__, bytes_copied, ret);
+			vfree(kernel_mem);
+			return NULL;
+		}
+
+		bytes_copied += chunk_size;
+
+		pr_debug("%s: Copied %zu/%zu bytes\n",
+			__func__, bytes_copied, us_size);
+	}
+
+	pr_info("%s: Successfully copied %zu bytes from user space\n",
+		__func__, us_size);
+
+	return kernel_mem;
+}
+
 static void __noreturn uwb_kernel_panic(unsigned long arg)
 {
 	unsigned long panic_reason = 0;
@@ -3224,7 +3270,77 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		else
 			pwr_data->is_xmem_enabled = false;
 		break;
-	}
+	}	
+	case BT_STORE_SSR_DUMPS:
+		{
+		struct bt_dump_info mem_info;
+		mem_info.data = NULL;
+		mem_info.size =0;
+
+		if(kernel_dump_data){
+			pr_err("%s: BT_STORE_SSR_DUMPS already captured; rejecting duplicate request\n", __func__);
+			ret = -EALREADY;
+			break;
+		}
+
+		/* Copy meminfo struct from user space */
+		if (copy_from_user(&mem_info, (struct bt_dump_info __user *)arg, sizeof(struct bt_dump_info))) {
+			pr_err("%s: Failed to copy meminfo from user space\n", __func__);
+			ret = -EFAULT;
+			break;
+		}
+
+		// Verify mem_info
+		if (!mem_info.data) {
+			pr_err("%s: Invalid data pointer in meminfo\n", __func__);
+			ret = -EINVAL;
+		}
+		if ( mem_info.size <= 0 ){
+			pr_err("%s: Invalid data size in meminfo\n", __func__);
+			ret = -EINVAL;
+		}
+		if ( mem_info.size >= (50 * 1024 * 1024) ){
+			pr_err("%s: Size %zu too large, unresonable size.\n",
+				__func__, mem_info.size);
+			ret = -EFBIG;
+		}
+		if (!access_ok(mem_info.data, mem_info.size)) {
+			pr_err("%s: Invalid user space memory range [%p-%p]\n",
+				__func__, mem_info.data, (char __user *)mem_info.data + mem_info.size);
+			ret = -EFAULT;
+		}
+		// Verify that data at mem_info.data is "KDMP"
+		{
+			uint32_t magic;
+			if (copy_from_user(&magic, mem_info.data, sizeof(uint32_t))) {
+				pr_err("%s: Failed to copy magic value from user space\n", __func__);
+				ret = -EFAULT;
+			}
+
+			if (magic != KERNEL_DUMP_MAGIC) {
+				pr_err("%s: Invalid magic: expected 0x%08X, got 0x%08X\n",
+				       __func__, KERNEL_DUMP_MAGIC, magic);
+				ret = -EINVAL;
+			}
+		}
+
+		if(ret){ break; }
+
+		pr_info("%s: Received request to copy %zu bytes\n", __func__, mem_info.size);
+
+		kernel_dump_data = btpower_copy_from_user(mem_info.data, mem_info.size);
+
+		if (!kernel_dump_data) {
+			pr_err("%s: Failed to copy dump data from user space\n", __func__);
+			ret = -EFAULT;
+			break;
+		}
+
+		pr_info("%s: Successfully copied [%lu] bytes of dump data to kernel space at location kernel_dump_data=[%p]\n", __func__, mem_info.size, kernel_dump_data);
+
+		}
+		break;
+
 	default:
 		return -ENOIOCTLCMD;
 	}
