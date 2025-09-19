@@ -5,6 +5,7 @@ BTFMCODEC_PATH = "btfmcodec"
 SWR_PATH = "soundwire"
 SPI_CNSS_PATH = "spi"
 THQSPI_PATH = "thq-spi"
+BT_SPI_PATH = "btspi"
 
 # This dictionary holds all the BT modules included in the bt-kernel
 bt_modules = {}
@@ -171,6 +172,20 @@ register_bt_modules(
     config_deps = {
         "CONFIG_THQSPI_LOOPBACK_ENABLED" : [":thqspi_stub_headers",
         ":%b_thqspi_stub"
+        ]
+    },
+)
+register_bt_modules(
+    name = "btspiproto",
+    path = BT_SPI_PATH,
+    config_opt = "CONFIG_BT_SPI_PROTOCOL",
+    srcs = [
+        "btspiproto.c",
+    ],
+    deps = [":btspi_proto_headers"],
+    config_deps = {
+        "CONFIG_SPI_LOOPBACK_ENABLED" : [":spi_stub_headers",
+        ":%b_spi_stub"
         ]
     },
 )

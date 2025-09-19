@@ -24,6 +24,13 @@ ddk_headers(
     includes = ["thq-spi/include"]
 )
 
+ddk_headers(
+    name = "btspi_proto_headers",
+    hdrs = glob([
+        "btspi/include/*.h"
+    ]),
+    includes = ["btspi/include"]
+)
 load(":target.bzl", "define_pineapple")
 load(":target.bzl", "define_sun")
 load(":target.bzl", "define_parrot")

@@ -715,8 +715,8 @@ static int spi_cnss_read_len(struct spi_cnss_priv *spi_drv)
 								(clen_rx_buf[index + 5]) << 8 |
 								clen_rx_buf[index+4]);
 	SPI_CNSS_DBG(spi_drv,"%s: CLEN = %d, HLEN = %d\n",__func__, spi_drv->client.CBUF_LEN, spi_drv->client.HBUF_LEN);
-	if ((spi_drv->client.CBUF_LEN >= CONTEXT_BUF_SIZE) ||
-		(spi_drv->client.HBUF_LEN >= CONTEXT_BUF_SIZE)) {
+	if ((spi_drv->client.CBUF_LEN > CONTEXT_BUF_SIZE) ||
+		(spi_drv->client.HBUF_LEN > CONTEXT_BUF_SIZE)) {
 		SPI_CNSS_ERR(spi_drv,"%s: Incorrect clen or hlen from controller \n",__func__);
 		ret = -EINVAL;
 	}
@@ -813,7 +813,7 @@ int spi_cnss_wakeup_client(struct spi_cnss_priv *spi_drv, int retry)
 		if (ret < 0) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Controller is in bad state or not powered on: %d\n",__func__, ret);
 			spi_drv->client_state = ASLEEP;
-			ret = -ENODEV;
+			ret = -EIO;
 		}
 	}
 	return ret;
@@ -1319,7 +1319,9 @@ void spi_cnss_wakeup_sequence(struct spi_cnss_priv *spi_drv)
 		return;
 	}
 	if (ret != -1) {
+		spi_drv->context_read_pending = true;
 		spi_cnss_read_context_info(spi_drv, true);
+		spi_drv->context_read_pending = false;
 	}
 }
 
@@ -1513,7 +1515,7 @@ static int spi_cnss_register_xfer(struct spi_cnss_priv *spi_drv, u8 reg, u8 opco
 				ret = 0;
 			} else {
 				SPI_CNSS_ERR(spi_drv,"%s: sanity reg val incorrect.Either controller in bad state or not powered on\n",__func__);
-				ret = -ENODEV;
+				ret = -EIO;
 			}
 		}
 	}
@@ -1544,7 +1546,7 @@ static int spi_cnss_controller_init(struct spi_cnss_priv *spi_drv)
 		if (ret < 0) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Controller is in bad state or not powered on: %d\n",__func__, ret);
 			spi_drv->client_state = ASLEEP;
-			return -ENODEV;
+			return -EIO;
 		} else {
 			spi_drv->client_state = AWAKE;
 		}

@@ -20,6 +20,9 @@ ifeq ($(TARGET_USES_QMAA),true)
            ifeq ($(BOARD_HAVE_STANDALONE_THREAD), true)
              BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/thqspi_proto.ko
            endif
+           ifeq ($(TARGET_USES_SPI_FOR_BT), true)
+             BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/btspiproto.ko
+           endif
            BOARD_VENDOR_KERNEL_MODULES += $(BT_KERNEL_DRIVER)
      endif
   endif
@@ -41,6 +44,9 @@ else
      endif
      ifeq ($(BOARD_HAVE_STANDALONE_THREAD), true)
          BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/thqspi_proto.ko
+     endif
+     ifeq ($(TARGET_USES_SPI_FOR_BT), true)
+       BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/btspiproto.ko
      endif
      BOARD_VENDOR_KERNEL_MODULES += $(BT_KERNEL_DRIVER)
   endif

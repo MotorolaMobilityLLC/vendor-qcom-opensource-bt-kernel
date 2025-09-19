@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config BT_SPI_PROTOCOL
+	tristate "MSM Bluetooth/FM SPI Driver"
+	help
+		This will enables BT/FM SPI driver.
+
+		Say Y here to compile support for BT/FM SPI driver
+		into the kernel or say M to compile as a module.
