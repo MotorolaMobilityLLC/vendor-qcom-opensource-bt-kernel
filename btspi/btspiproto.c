@@ -2414,9 +2414,7 @@ static int btspi_resume(struct device *dev)
 		BTSPI_ERR(spi_drv, "%s client not suspended\n", __func__);
 		return 0;
 	}
-	BTSPI_ERR(spi_drv, "%s:SpiCnssError calling runtime resume\n", __func__);
-	btspi_runtime_resume(dev);
-	BTSPI_ERR(spi_drv, "%s:SpiCnssError Setting complete of resume\n", __func__);
+
 	complete(&spi_drv->resume_wait);
 	return 0;
 #endif
