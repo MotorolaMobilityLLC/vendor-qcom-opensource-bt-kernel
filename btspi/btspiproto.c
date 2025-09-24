@@ -331,7 +331,7 @@ static int btspi_soft_reset(struct btspi_priv *spi_drv)
 	xfer = &spi_drv->spi_xfer1;
 	btspi_reinit_xfer(xfer, 1);
 
-	xfer->tx_buf = &soft_reset_buf;
+	xfer->tx_buf = soft_reset_buf;
 	xfer->len = IRQ_WRITE_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
 	ret = btspi_single_transfer(spi_drv);
