@@ -134,6 +134,9 @@ int rtc6226_wq_flag = NO_WAIT;
 unsigned short global_volume;
 #endif
 
+/* Macro for kernel version check */
+#define CHECK_KERNEL_VERSION (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
+
 void rtc6226_q_event(struct rtc6226_device *radio,
 		enum rtc6226_evt_t event)
 {
@@ -1594,76 +1597,109 @@ static unsigned int rtc6226_fops_poll(struct file *file,
 	return retval;
 }
 
+/*
+ * A common API for handling rtc6226_vidioc_g_ctrl and rtc_vidioc_g_ext_ctrls
+*/
+int rtc6226_vidioc_common_g_ctrl(struct rtc6226_device *radio, u32 id, s32 *value)
+{
+	int retval = 0;
+	mutex_lock(&radio->lock);
+	switch (id) {
+	case V4L2_CID_PRIVATE_CSR0_ENABLE:
+		FMDBG("V4L2_CID_PRIVATE_CSR0_ENABLE\n");
+		*value = 0; /* This is an action control, no real readable state */
+		break;
+	case V4L2_CID_PRIVATE_CSR0_DISABLE:
+		FMDBG("V4L2_CID_PRIVATE_CSR0_DISABLE\n");
+		*value = 0; /* This is an action control, no real readable state */
+		break;
+	case V4L2_CID_PRIVATE_CSR0_VOLUME:
+	case V4L2_CID_AUDIO_VOLUME:
+		*value = radio->registers[MPXCFG] & MPXCFG_CSR0_VOLUME;
+		break;
+	case V4L2_CID_PRIVATE_CSR0_DIS_MUTE:
+	case V4L2_CID_AUDIO_MUTE:
+		*value = ((radio->registers[MPXCFG] & MPXCFG_CSR0_DIS_MUTE) == 0) ? 1 : 0;
+		break;
+	case V4L2_CID_PRIVATE_CSR0_DIS_SMUTE:
+		*value = ((radio->registers[MPXCFG] & MPXCFG_CSR0_DIS_SMUTE) == 0) ? 1 : 0;
+		break;
+	case V4L2_CID_PRIVATE_CSR0_BAND:
+		*value = radio->band;
+		break;
+	case V4L2_CID_PRIVATE_CSR0_SEEKRSSITH:
+		*value = radio->registers[SEEKCFG1] & SEEKCFG1_CSR0_RSSI_LOW_TH;
+		break;
+	case V4L2_CID_PRIVATE_RSSI:
+		rtc6226_get_all_registers(radio);
+		*value = radio->registers[RSSI] & RSSI_RSSI;
+		FMDBG("Get V4L2_CID_PRIVATE_RSSI: RSSI = %d\n", *value);
+		break;
+	case V4L2_CID_PRIVATE_DEVICEID:
+		*value = radio->registers[DEVICEID] & DEVICE_ID;
+		FMDBG("Get V4L2_CID_PRIVATE_DEVICEID: DEVICEID=0x%4.4hx\n",
+			radio->registers[DEVICEID]);
+		break;
+	case V4L2_CID_PRIVATE_RTC6226_RDSGROUP_PROC:
+		break; /* No specific readable value for this action */
+	case V4L2_CID_PRIVATE_RTC6226_SIGNAL_TH:
+	case V4L2_CID_PRIVATE_RTC6226_RSSI_TH:
+		*value = radio->rssi_th;
+		break;
+	default:
+		FMDBG("%s in default id:%d\n", __func__, id);
+		retval = -EINVAL;
+	}
+	mutex_unlock(&radio->lock);
+	return retval;
+}
+
+/*
+ * vidioc_g_ctrl operations are deprecated in newer kernel versions (6.15)
+ * using vidioc_g_ext_ctrls instead
+*/
+#if CHECK_KERNEL_VERSION
 /* static */
 int rtc6226_vidioc_g_ctrl(struct file *file, void *priv,
 	struct v4l2_control *ctrl)
 {
 	struct rtc6226_device *radio = video_drvdata(file);
 	int retval = 0;
-
-	FMDBG("%s enter, ctrl->id: %x, value:%d\n", __func__,
-		ctrl->id, ctrl->value);
-
-	mutex_lock(&radio->lock);
-
-	switch (ctrl->id) {
-	case V4L2_CID_PRIVATE_CSR0_ENABLE:
-		FMDBG("V4L2_CID_PRIVATE_CSR0_ENABLE val=%d\n", ctrl->value);
-		break;
-	case V4L2_CID_PRIVATE_CSR0_DISABLE:
-		FMDBG("V4L2_CID_PRIVATE_CSR0_DISABLE val=%d\n", ctrl->value);
-		break;
-	case V4L2_CID_PRIVATE_CSR0_VOLUME:
-	case V4L2_CID_AUDIO_VOLUME:
-		ctrl->value = radio->registers[MPXCFG] & MPXCFG_CSR0_VOLUME;
-		break;
-	case V4L2_CID_PRIVATE_CSR0_DIS_MUTE:
-	case V4L2_CID_AUDIO_MUTE:
-		ctrl->value = ((radio->registers[MPXCFG] &
-			MPXCFG_CSR0_DIS_MUTE) == 0) ? 1 : 0;
-		break;
-	case V4L2_CID_PRIVATE_CSR0_DIS_SMUTE:
-		ctrl->value = ((radio->registers[MPXCFG] &
-			MPXCFG_CSR0_DIS_SMUTE) == 0) ? 1 : 0;
-		break;
-	case V4L2_CID_PRIVATE_CSR0_BAND:
-		ctrl->value = radio->band;
-		break;
-	case V4L2_CID_PRIVATE_CSR0_SEEKRSSITH:
-		ctrl->value = radio->registers[SEEKCFG1] &
-			SEEKCFG1_CSR0_RSSI_LOW_TH;
-		break;
-	case V4L2_CID_PRIVATE_RSSI:
-		rtc6226_get_all_registers(radio);
-		ctrl->value = radio->registers[RSSI] & RSSI_RSSI;
-		FMDBG("Get V4L2_CONTROL V4L2_CID_PRIVATE_RSSI: RSSI = %d\n",
-			radio->registers[RSSI] & RSSI_RSSI);
-		break;
-	case V4L2_CID_PRIVATE_DEVICEID:
-		ctrl->value = radio->registers[DEVICEID] & DEVICE_ID;
-		FMDBG("Get V4L2_CID_PRIVATE_DEVICEID: DEVICEID=0x%4.4hx\n",
-			radio->registers[DEVICEID]);
-		break;
-	case V4L2_CID_PRIVATE_RTC6226_RDSGROUP_PROC:
-		break;
-	case V4L2_CID_PRIVATE_RTC6226_SIGNAL_TH:
-	/* intentional fallthrough */
-	case V4L2_CID_PRIVATE_RTC6226_RSSI_TH:
-		ctrl->value = radio->rssi_th;
-		break;
-	default:
-		FMDBG("%s in default id:%d\n", __func__, ctrl->id);
-		retval = -EINVAL;
-	}
-
-	mutex_unlock(&radio->lock);
+	FMDBG("%s: Processing control ID: 0x%x\n", __func__, ctrl->id);
+	retval = rtc6226_vidioc_common_g_ctrl(radio, ctrl->id, &ctrl->value);
 	return retval;
 }
+#else
+int rtc6226_vidioc_g_ext_ctrls(struct file *file, void *fh,
+	struct v4l2_ext_controls *ext_ctrls)
+{
+	struct rtc6226_device *radio = video_drvdata(file);
+	int retval = 0;
+	__u32 i;
+
+	if (!ext_ctrls || !ext_ctrls->controls || ext_ctrls->count == 0) {
+		return -EINVAL;
+	}
+	ext_ctrls->error_idx = 0;
+	for (i = 0; i < ext_ctrls->count; i++) {
+		struct v4l2_ext_control *ctrl = &ext_ctrls->controls[i];
+		/* Initialize control's value/data fields (optional, but good practice) */
+		ctrl->size = 0; /* For simple types, size is typically 0 for G_EXT_CTRLS */
+		ctrl->value = 0; /* Clear the value before setting it */
+		FMDBG("%s: Processing control ID: 0x%x\n", __func__, ctrl->id);
+		retval = rtc6226_vidioc_common_g_ctrl(radio, ctrl->id, &ctrl->value);
+		if (retval < 0) {
+			ext_ctrls->error_idx = i;
+			break;
+		}
+	}
+	return retval;
+}
+#endif
 
 static int rtc6226_vidioc_dqbuf(struct file *file, void *priv,
 		struct v4l2_buffer *buffer)
 {
-
 	struct rtc6226_device *radio = video_get_drvdata(video_devdata(file));
 	enum rtc6226_buf_t buf_type = -1;
 	u8 buf_fifo[STD_BUF_SIZE] = {0};
@@ -1790,22 +1826,15 @@ bool rtc6226_is_valid_srch_mode(int srch_mode)
 	else
 		return false;
 }
-
 /*
- * rtc6226_vidioc_s_ctrl - set the value of a control
- */
-int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
-	struct v4l2_control *ctrl)
+ * A common API for handling rtc6226_vidioc_s_ctrl and rtc_vidioc_s_ext_ctrls
+*/
+int rtc6226_vidioc_common_s_ctrl(struct rtc6226_device *radio, u32 id, s32 value)
 {
-	struct rtc6226_device *radio = video_drvdata(file);
 	int retval = 0;
-
-	FMDBG("%s enter, ctrl->id: %x, value:%d\n", __func__,
-		ctrl->id, ctrl->value);
-
-	switch (ctrl->id) {
+	switch (id) {
 	case V4L2_CID_PRIVATE_RTC6226_STATE:
-		if (ctrl->value == FM_RECV) {
+		if (value == FM_RECV) {
 			if (check_mode(radio)) {
 				FMDERR("%s:fm is not in proper state\n",
 						__func__);
@@ -1821,7 +1850,7 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 				radio->mode = FM_OFF;
 				goto end;
 			}
-		} else if (ctrl->value == FM_OFF) {
+		} else if (value == FM_OFF) {
 			radio->mode = FM_TURNING_OFF;
 			retval = rtc6226_disable(radio);
 			if (retval < 0) {
@@ -1837,7 +1866,7 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 		retval = 0;
 		break;
 	case V4L2_CID_PRIVATE_RTC6226_EMPHASIS:
-		if (ctrl->value == 1)
+		if (value == 1)
 			radio->registers[MPXCFG] |= MPXCFG_CSR0_DEEM;
 		else
 			radio->registers[MPXCFG] &= ~MPXCFG_CSR0_DEEM;
@@ -1851,10 +1880,10 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 		retval = rtc6226_set_register(radio, SYSCFG);
 		break;
 	case V4L2_CID_PRIVATE_RTC6226_SRCHON:
-		rtc6226_search(radio, (bool)ctrl->value);
+		rtc6226_search(radio, (bool)value);
 		break;
 	case V4L2_CID_PRIVATE_RTC6226_LP_MODE:
-		if (ctrl->value) {
+		if (value) {
 			/* disable RDS interrupts */
 			radio->registers[SYSCFG] &= ~SYSCFG_CSR0_RDSIRQEN;
 			retval = rtc6226_set_register(radio, SYSCFG);
@@ -1872,7 +1901,7 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 		retval = 0;
 		break;
 	case V4L2_CID_PRIVATE_RTC6226_SIGNAL_TH:
-		retval = rtc6226_set_rssi_threshold(radio, ctrl->value);
+		retval = rtc6226_set_rssi_threshold(radio, value);
 		if (retval < 0)
 			FMDERR("%s fail to set rssi threshold\n", __func__);
 		rtc6226_get_register(radio, SEEKCFG1);
@@ -1891,8 +1920,8 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 		retval = 0;
 		break;
 	case V4L2_CID_PRIVATE_RTC6226_SRCHMODE:
-		if (rtc6226_is_valid_srch_mode(ctrl->value)) {
-			radio->g_search_mode = ctrl->value;
+		if (rtc6226_is_valid_srch_mode(value)) {
+			radio->g_search_mode = value;
 		} else {
 			FMDERR("%s:srch mode is not valid\n", __func__);
 			retval = -EINVAL;
@@ -1902,9 +1931,9 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 	case V4L2_CID_PRIVATE_RTC6226_PSALL:
 		break;
 	case V4L2_CID_PRIVATE_RTC6226_SCANDWELL:
-		if ((ctrl->value >= MIN_DWELL_TIME) &&
-				(ctrl->value <= MAX_DWELL_TIME)) {
-			radio->dwell_time_sec = ctrl->value;
+		if ((value >= MIN_DWELL_TIME) &&
+				(value <= MAX_DWELL_TIME)) {
+			radio->dwell_time_sec = value;
 		} else {
 			FMDERR(
 			"%s:scandwell period is not valid\n", __func__);
@@ -1912,21 +1941,15 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 		}
 		break;
 	case V4L2_CID_PRIVATE_CSR0_ENABLE:
-		FMDBG("V4L2_CID_PRIVATE_CSR0_ENABLE val=%d\n",
-			ctrl->value);
+		FMDBG("V4L2_CID_PRIVATE_CSR0_ENABLE val=%d\n", value);
 		retval = rtc6226_power_up(radio);
-		/* must keep below line */
-		ctrl->value = 0;
 		break;
 	case V4L2_CID_PRIVATE_CSR0_DISABLE:
-		FMDBG("V4L2_CID_PRIVATE_CSR0_DISABLE val=%d\n",
-			ctrl->value);
+		FMDBG("V4L2_CID_PRIVATE_CSR0_DISABLE val=%d\n", value);
 		retval = rtc6226_power_down(radio);
-		/* must keep below line */
-		ctrl->value = 0;
 		break;
 	case V4L2_CID_PRIVATE_DEVICEID:
-		FMDBG("V4L2_CID_PRIVATE_DEVICEID val=%d\n", ctrl->value);
+		FMDBG("V4L2_CID_PRIVATE_DEVICEID val=%d\n", value);
 		break;
 	case V4L2_CID_PRIVATE_CSR0_VOLUME:
 	case V4L2_CID_AUDIO_VOLUME:
@@ -1934,14 +1957,14 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 		radio->registers[MPXCFG], radio->registers[POWERCFG]);
 		radio->registers[MPXCFG] &= ~MPXCFG_CSR0_VOLUME;
 		radio->registers[MPXCFG] |=
-			(ctrl->value > 15) ? 8 : ctrl->value;
+			(value > 15) ? 8 : value;
 		FMDBG("MPXCFG=0x%4.4hx POWERCFG=0x%4.4hx\n",
 		radio->registers[MPXCFG], radio->registers[POWERCFG]);
 		retval = rtc6226_set_register(radio, MPXCFG);
 		break;
 	case V4L2_CID_PRIVATE_CSR0_DIS_MUTE:
 	case V4L2_CID_AUDIO_MUTE:
-		if (ctrl->value == 1)
+		if (value == 1)
 			radio->registers[MPXCFG] &= ~MPXCFG_CSR0_DIS_MUTE;
 		else
 			radio->registers[MPXCFG] |= MPXCFG_CSR0_DIS_MUTE;
@@ -1949,7 +1972,7 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 		break;
 	case V4L2_CID_PRIVATE_RTC6226_SOFT_MUTE:
 		FMDBG("V4L2_CID_PRIVATE_RTC6226_SOFT_MUTE\n");
-		if (ctrl->value == 1)
+		if (value == 1)
 			radio->registers[MPXCFG] &= ~MPXCFG_CSR0_DIS_SMUTE;
 		else
 			radio->registers[MPXCFG] |= MPXCFG_CSR0_DIS_SMUTE;
@@ -1957,22 +1980,21 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 		break;
 	case V4L2_CID_PRIVATE_CSR0_DEEM:
 		FMDBG("V4L2_CID_PRIVATE_CSR0_DEEM\n");
-		if (ctrl->value == 1)
+		if (value == 1)
 			radio->registers[MPXCFG] |= MPXCFG_CSR0_DEEM;
 		else
 			radio->registers[MPXCFG] &= ~MPXCFG_CSR0_DEEM;
 		retval = rtc6226_set_register(radio, MPXCFG);
 		break;
 	case V4L2_CID_PRIVATE_CSR0_BLNDADJUST:
-		FMDBG("V4L2_CID_PRIVATE_CSR0_BLNDADJUST val=%d\n",
-				ctrl->value);
+		FMDBG("V4L2_CID_PRIVATE_CSR0_BLNDADJUST val=%d\n", value);
 		break;
 	case V4L2_CID_PRIVATE_CSR0_BAND:
 		FMDBG(
 		"V4L2_CID_PRIVATE_CSR0_BAND : FREQ_TOP=%d FREQ_BOT=%d %d\n",
 			radio->registers[RADIOSEEKCFG1],
-			radio->registers[RADIOSEEKCFG2], ctrl->value);
-		switch (ctrl->value) {
+			radio->registers[RADIOSEEKCFG2], value);
+		switch (value) {
 		case FMBAND_87_108_MHZ:
 			radio->registers[RADIOSEEKCFG1] = 10800;
 			radio->registers[RADIOSEEKCFG2] = 8750;
@@ -1996,19 +2018,20 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 		FMDBG(
 		"V4L2_CID_PRIVATE_CSR0_BAND : FREQ_TOP=%d FREQ_BOT=%d %d\n",
 			radio->registers[RADIOSEEKCFG1],
-			radio->registers[RADIOSEEKCFG2], ctrl->value);
-		radio->band = ctrl->value;
+			radio->registers[RADIOSEEKCFG2], value);
+		radio->band = value;
 		retval = rtc6226_set_register(radio, RADIOSEEKCFG1);
-		retval = rtc6226_set_register(radio, RADIOSEEKCFG2);
+		if (retval >= 0)
+			retval = rtc6226_set_register(radio, RADIOSEEKCFG2);
 		break;
 	case V4L2_CID_PRIVATE_RTC6226_SPACING:
 	case V4L2_CID_PRIVATE_CSR0_CHSPACE:
 		FMDBG("V4L2_CID_PRIVATE_CSR0_CHSPACE : FM_SPACE=%d %d\n",
-			radio->registers[RADIOCFG], ctrl->value);
-		radio->space = ctrl->value;
+			radio->registers[RADIOCFG], value);
+		radio->space = value;
 		radio->registers[RADIOCFG] &= ~CHANNEL_CSR0_CHSPACE;
 
-		switch (ctrl->value) {
+		switch (value) {
 		case FMSPACE_200_KHZ:
 			radio->registers[RADIOCFG] |= 0x1400;
 			break;
@@ -2022,14 +2045,13 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 			retval = -EINVAL;
 			break;
 		}
-		radio->space = ctrl->value;
+		radio->space = value;
 		FMDBG("V4L2_CID_PRIVATE_CSR0_CHSPACE : FM_SPACE=%d %d\n",
-			radio->registers[RADIOCFG], ctrl->value);
+			radio->registers[RADIOCFG], value);
 		retval = rtc6226_set_register(radio, RADIOCFG);
 		break;
 	case V4L2_CID_PRIVATE_CSR0_DIS_AGC:
-		FMDBG("V4L2_CID_PRIVATE_CSR0_DIS_AGC val=%d\n",
-			ctrl->value);
+		FMDBG("V4L2_CID_PRIVATE_CSR0_DIS_AGC val=%d\n", value);
 		break;
 	case V4L2_CID_PRIVATE_RTC6226_RDSON:
 		FMDBG(
@@ -2039,8 +2061,8 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 		rtc6226_reset_rds_data(radio);
 		radio->registers[SYSCFG] &= ~SYSCFG_CSR0_RDS_EN;
 		radio->registers[SYSCFG] &= ~SYSCFG_CSR0_RDSIRQEN;
-		radio->registers[SYSCFG] |= (ctrl->value << 15);
-		radio->registers[SYSCFG] |= (ctrl->value << 12);
+		radio->registers[SYSCFG] |= (value << 15);
+		radio->registers[SYSCFG] |= (value << 12);
 		FMDBG
 		("V4L2_CSR0_RDS_EN : CHANNEL=0x%4.4hx SYSCFG=0x%4.4hx\n",
 			radio->registers[CHANNEL],
@@ -2048,24 +2070,63 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 		retval = rtc6226_set_register(radio, SYSCFG);
 		break;
 	case V4L2_CID_PRIVATE_SEEK_CANCEL:
-		rtc6226_search(radio, (bool)ctrl->value);
+		rtc6226_search(radio, (bool)value);
 		break;
 	case V4L2_CID_PRIVATE_CSR0_SEEKRSSITH:
 		radio->registers[SEEKCFG1] &= ~SEEKCFG1_CSR0_RSSI_LOW_TH;
-		radio->registers[SEEKCFG1] |= ctrl->value;
+		radio->registers[SEEKCFG1] |= value;
 		retval = rtc6226_set_register(radio, SEEKCFG1);
 		break;
 	default:
-		FMDBG("%s id: %x in default\n", __func__, ctrl->id);
+		FMDBG("%s id: %x in default\n", __func__, id);
 		retval = -EINVAL;
 		break;
 	}
-
 end:
-	FMDBG("%s exit id: %x , ret: %d\n", __func__, ctrl->id, retval);
-
 	return retval;
 }
+
+/*
+ * vidioc_s_ctrl operations are deprecated in newer kernel versions (6.15)
+ * using vidioc_s_ext_ctrls instead
+*/
+#if CHECK_KERNEL_VERSION
+/*
+ * rtc6226_vidioc_s_ctrl - set the value of a control
+ */
+int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
+	struct v4l2_control *ctrl)
+{
+	struct rtc6226_device *radio = video_drvdata(file);
+	int retval = 0;
+	FMDBG("%s enter, ctrl->id: %x, value:%d\n", __func__, ctrl->id, ctrl->value);
+	retval = rtc6226_vidioc_common_s_ctrl(radio, ctrl->id, ctrl->value);
+	return retval;
+}
+#else
+int rtc6226_vidioc_s_ext_ctrls(struct file *file, void *fh,
+	struct v4l2_ext_controls *ext_ctrls)
+{
+	struct rtc6226_device *radio = video_drvdata(file);
+	int i;
+	int retval = 0;
+	if (!ext_ctrls || !ext_ctrls->controls || ext_ctrls->count == 0) {
+		FMDERR("%s: Invalid ext_ctrls structure or no controls specified.\n", __func__);
+		return -EINVAL;
+	}
+	ext_ctrls->error_idx = 0;
+	for (i = 0; i < ext_ctrls->count; i++) {
+		struct v4l2_ext_control *ctrl = &ext_ctrls->controls[i];
+		FMDBG("%s enter, ctrl->id: %x, value:%d\n", __func__, ctrl->id, ctrl->value);
+		retval = rtc6226_vidioc_common_s_ctrl(radio, ctrl->id, ctrl->value);
+		if (retval < 0) {
+			ext_ctrls->error_idx = i;
+			break;
+		}
+	}
+	return retval;
+}
+#endif
 
 /*
  * rtc6226_vidioc_g_audio - get audio attributes
@@ -2330,7 +2391,7 @@ static const struct v4l2_file_operations rtc6226_fops = {
 /* static */
 /* Define ioctl operations based on kernel version */
 /* For kernel versions before 6.15.0 - include all operations */
-#if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
+#if CHECK_KERNEL_VERSION
 const struct v4l2_ioctl_ops rtc6226_ioctl_ops = {
 	.vidioc_querycap            =   rtc6226_vidioc_querycap,
 	.vidioc_g_audio             =   rtc6226_vidioc_g_audio,
@@ -2351,6 +2412,8 @@ const struct v4l2_ioctl_ops rtc6226_ioctl_ops = {
 	.vidioc_g_audio             =   rtc6226_vidioc_g_audio,
 	.vidioc_g_tuner             =   rtc6226_vidioc_g_tuner,
 	.vidioc_s_tuner             =   rtc6226_vidioc_s_tuner,
+	.vidioc_g_ext_ctrls         =   rtc6226_vidioc_g_ext_ctrls,
+	.vidioc_s_ext_ctrls         =   rtc6226_vidioc_s_ext_ctrls,
 	.vidioc_g_frequency         =   rtc6226_vidioc_g_frequency,
 	.vidioc_s_frequency         =   rtc6226_vidioc_s_frequency,
 	.vidioc_s_hw_freq_seek      =   rtc6226_vidioc_s_hw_freq_seek,
