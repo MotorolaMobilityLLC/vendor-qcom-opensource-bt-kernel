@@ -136,6 +136,7 @@ static bool is_rx_data_valid(u8 *rx_buf)
 		case PERI_CMD:
 		case PERI_DATA:
 		case PERI_EVT:
+		case FW_CRASH_EVT:
 			return true;
 		default:
 			return false;
@@ -204,7 +205,8 @@ static void spi_cnss_delete_packet(struct spi_cnss_priv *spi_drv, u8* buf, struc
  * return: void
  */
 
-static void spi_cnss_parse_and_enqueue(struct spi_cnss_priv *spi_drv, u8 *rx_buf, int data_len)
+static void spi_cnss_parse_and_enqueue(struct spi_cnss_priv *spi_drv,
+					u8 *rx_buf, int data_len, bool crash_pkt)
 {
 	struct spi_client_request cp;
 	struct spi_cnss_user *usr;
@@ -213,38 +215,42 @@ static void spi_cnss_parse_and_enqueue(struct spi_cnss_priv *spi_drv, u8 *rx_buf
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 	index = 0;
 #endif
-	cp.proto_ind = rx_buf[index];
-	ret++;
-	if (is_peri_cmd(cp.proto_ind)) {
-		cp.end_point = rx_buf[index+1];
-		ret++;
+	if (crash_pkt) {
+		cp.proto_ind = PERI_EVT;
+		cp.end_point = UWB;
 	} else {
-		cp.end_point = get_usr(cp.proto_ind);
+		cp.proto_ind = rx_buf[index];
+		ret++;
+		if (is_peri_cmd(cp.proto_ind)) {
+			cp.end_point = rx_buf[index+1];
+			ret++;
+		} else {
+			cp.end_point = get_usr(cp.proto_ind);
+		}
 	}
 	if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
-	cp.flow_id = (index+ret);//repurposed for offset.
-	cp.data_len = (data_len - ret);
-	cp.data_buf = spi_cnss_kzalloc(spi_drv, data_len+index);
-	memset(cp.data_buf, 0, data_len+index);
-	if (cp.data_buf) {
-		memcpy((u8*)cp.data_buf, rx_buf, data_len+index);
+		cp.flow_id = ret;//repurposed for offset.
+		cp.data_len = (data_len - ret);
+		cp.data_buf = spi_cnss_kzalloc(spi_drv, data_len);
+		if (cp.data_buf) {
+			memcpy((u8*)cp.data_buf, rx_buf+index, data_len);
+		} else {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError failed to alloc memory\n",__func__);
+			spi_drv->ipc_log_enable = false;
+			return;
+		}
 	} else {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError failed to alloc memory\n",__func__);
-		spi_drv->ipc_log_enable = false;
-		return;
+		cp.flow_id = ret;
+		cp.data_len = (data_len - ret);
+		cp.data_buf = spi_cnss_kzalloc(spi_drv, data_len);
+		memset(cp.data_buf, 0, data_len);
+		if (cp.data_buf) {
+			memcpy((u8*)cp.data_buf, rx_buf+index, data_len);
+		} else {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError failed to alloc memory\n",__func__);
+			return;
+		}
 	}
-} else {
-	cp.flow_id = ret;
-	cp.data_len = (data_len - ret);
-	cp.data_buf = spi_cnss_kzalloc(spi_drv, data_len);
-	memset(cp.data_buf, 0, data_len);
-	if (cp.data_buf) {
-		memcpy((u8*)cp.data_buf, rx_buf+index, data_len);
-	} else {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError failed to alloc memory\n",__func__);
-		return;
-	}
-}
 	usr = &spi_drv->user[cp.end_point];
 	ret = kfifo_put(&usr->user_fifo, cp);
 	if (ret == 0/*kfifo_len(&usr.user_fifo) == MAX_CLIENT_PKTS*/) {
@@ -1168,7 +1174,11 @@ loop_back:
 		SPI_CNSS_INFO(spi_drv,"%s: data valid, 1st = %x, 2nd = %x\n", __func__, rx_buf[index], rx_buf[index+1]);
 		if(is_rx_data_valid(&rx_buf[index])) {
 			int usr;
-			if (is_peri_cmd(rx_buf[index])) {
+			bool crash_pkt = false;
+			if (rx_buf[index] == 0xFF) {
+				crash_pkt = true;
+				usr = UWB;
+			} else if (is_peri_cmd(rx_buf[index])) {
 				usr = rx_buf[index + 1];
 			} else {
 				usr = get_usr(rx_buf[index]);
@@ -1185,12 +1195,12 @@ loop_back:
 				}
 			} else {
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
-				spi_cnss_parse_and_enqueue(spi_drv, rx_buf, length);
+				spi_cnss_parse_and_enqueue(spi_drv, rx_buf, length, false);
 				spi_drv->client.CBUF_LEN = 0;
 #else
 				//spi_cnss_parse_and_enqueue(spi_drv, rx_buf, spi_drv->client.CBUF_LEN);
 				if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
-					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, spi_drv->client.CBUF_LEN);
+					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, spi_drv->client.CBUF_LEN, crash_pkt);
 					ret = spi_cnss_clear_clen(spi_drv);
 					if(ret < 0) {
 						SPI_CNSS_ERR(spi_drv,"%s: spi xfer to clear clen failed\n",__func__);
@@ -1198,7 +1208,7 @@ loop_back:
 						spi_drv->client.CBUF_LEN = 0;
 					}
 				} else {
-					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, (spi_drv->client.CBUF_LEN * DATA_WORD_LEN));
+					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, (spi_drv->client.CBUF_LEN * DATA_WORD_LEN), crash_pkt);
 					spi_drv->client.CBUF_LEN = 0;
 				}
 #endif
