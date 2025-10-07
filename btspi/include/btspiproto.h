@@ -23,15 +23,17 @@
 #define XFER_TIMEOUT 5000
 #define MAX_CLIENT_PKTS 32
 #define SPI_IRQ_TIMEOUT 2000
+#define XFER_PROT_VER_CHANGE 2000
 #define NOP_XFER_TIMEOUT 150
 #define SPI_AUTOSUSPEND_DELAY 300 //XFER_TIMEOUT + 50
 #define CLIENT_WAKE_TIME_OUT 350 //NOP_XFER_TIMEOUT*2 + 50
-#define SPI_CLIENT_SLEEP_TIME_MS 100
+#define SPI_CLIENT_SLEEP_TIME_MS 250
 
 #define SPI_WRITE_OPCODE    (0x02)
 #define SPI_FREAD_OPCODE    (0x0B)
 #define SPI_REGISTER_READ   (0x81)
 #define SPI_REGISTER_WRITE  (0x82)
+#define BTSPI_CONTEXT_SYNC  (0x80)
 #define NOP_CMD_LEN 100
 
 //Registers
@@ -73,9 +75,39 @@
 #define SOFT_RESET_IRQ            0x00008000
 #define SLEEP_CMD_BYTE            0xFE
 #define RESET_CMD_BYTE            0xF0
+#define PROTOCOL_SWITCH_CMD_BYTE  0xF1
 #define CMD_BYTE_OFFSET           5
 #define REG_TX_SIZE               16
 #define REG_RX_SIZE               16
+
+#define HCI_COMMAND_PREAMBLE_SIZE    4
+#define HCI_ACL_PREAMBLE_SIZE        5
+#define HCI_SCO_PREAMBLE_SIZE        4
+#define HCI_EVENT_PREAMBLE_SIZE      3
+#define HCI_PERI_EVENT_PREAMBLE_SIZE 4
+#define HCI_ISO_PREAMBLE_SIZE       5
+#define HCI_ANT_CMD_PREAMBLE_SIZE   4
+#define HCI_FM_CMD_PREAMBLE_SIZE    4
+#define HCI_FM_EVENT_PREAMBLE_SIZE  3
+
+/*
+ * opcode  | Address | HLEN    | HBUF
+ * 1 byte  | 4 bytes | 4 bytes | HBUF_SIZE
+ */
+#define SPI_V2_TX_PAYLOAD_LEN (3*REGISTER_LEN)
+/*
+ * opcode  | DUMMY BYTES | CBUF
+ * 1 byte  | 4 bytes     | HBUF_SIZE
+ */
+#define SPI_V2_RX_PAYLOAD_LEN (FREAD_TX_SIZE)
+/*
+ * opcode  | Address | HLEN    | HBUF
+ * 1 byte  | 4 bytes | 4 bytes |  1 byte
+ */
+#define SPI_V2_SINGLE_BUF_LEN (NOTIFIER_WRITE_SIZE + REGISTER_LEN)
+/* This is nothing but CRF size */
+#define SPI_V2_CRF_LEN (FREAD_TX_SIZE + 4*FREAD_RX_SIZE)
+
 //static u8 *client_irq_buf;
 
 /*static u8 *host_irq_buf;
@@ -266,6 +298,8 @@ struct btspi_priv {
 	struct spi_device *spi;
 	struct spi_message spi_msg1;
 	struct spi_transfer spi_xfer1;
+	struct spi_message spi_tx_msg1;
+	struct spi_transfer spi_tx_xfer1;
 	struct btspi_chrdev chrdev;
 	struct btspi_user user[MAX_DEV];
 	struct list_head tx_list;
@@ -286,7 +320,7 @@ struct btspi_priv {
 	struct mutex irq_lock;
 	struct mutex sleep_lock;
 	struct spi_usr_request usr_req;
-	struct completion sync_wait;
+	struct wait_queue_head sync_wait;
 	struct work_struct bh_work;
 	struct workqueue_struct *bh_work_wq;
 	struct work_struct sleep_work;
@@ -316,5 +350,7 @@ struct btspi_priv {
 	atomic_t write_err_code;
 	bool add_header;
 	bool read_context_buffer;
+	bool context_sync_ongoing;
+	enum spi_protocol_version spi_protocol_ver;
 };
 #endif //__LINUX_SPI_CNSS_PROTO_H

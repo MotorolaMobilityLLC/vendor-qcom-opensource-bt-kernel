@@ -119,6 +119,33 @@ static bool is_rx_data_valid(u8 *rx_buf)
 	return false;
 }
 
+static int btspi_get_pkt_len_from_proto_id(u8 *rx_buf)
+{
+	int len = 0;
+	u8 proto_ind = rx_buf[0];
+
+	switch (proto_ind) {
+		case HCI_CMD:
+			len = rx_buf[3];
+			len += HCI_COMMAND_PREAMBLE_SIZE;
+			break;
+		case HCI_EVT:
+			len = rx_buf[2];
+			len += HCI_EVENT_PREAMBLE_SIZE;
+			break;
+		case ACL_PKT:
+		case THR_PKT:
+			len = (rx_buf[4] << 8) | rx_buf[3];
+			len += HCI_ACL_PREAMBLE_SIZE;
+			break;
+		case PERI_EVT:
+			len = rx_buf[3];
+			len += HCI_PERI_EVENT_PREAMBLE_SIZE;
+			break;
+	}
+	return len;
+}
+
 /**
  * btspi_notify_data_avail: notify rx available to user space
  * @usr: user-space client specific struct
@@ -151,7 +178,6 @@ void btspi_notify_data_avail(struct btspi_user *usr)
  * @data_len: rx data length
  * return: void
  */
-
 static void btspi_parse_and_enqueue(struct btspi_priv *spi_drv, u8 *rx_buf, int data_len)
 {
 	struct spi_client_request cp;
@@ -164,8 +190,15 @@ static void btspi_parse_and_enqueue(struct btspi_priv *spi_drv, u8 *rx_buf, int 
 	cp.proto_ind = rx_buf[index];
 	cp.end_point = rx_buf[index+1];
 
-	cp.flow_id = index;//repurposed for offset.
-	cp.data_len = data_len;
+	cp.flow_id = (index + ret); /* repurposed for offset. */
+
+	/* This is need for SPI V2 as it send data in words, so there could be
+	 * possiblity of dummy bytes appended in end
+	 */
+	if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2)
+		data_len = btspi_get_pkt_len_from_proto_id((rx_buf + index));
+
+	cp.data_len = (data_len - ret);
 	cp.data_buf = btspi_kzalloc(spi_drv, cp.data_len);
 	if (cp.data_buf) {
 		memcpy((u8*)cp.data_buf, rx_buf+index, cp.data_len);
@@ -210,13 +243,13 @@ static int btspi_multi_transfer(struct btspi_priv *spi_drv, struct spi_transfer 
  * @spi_drv: pointer to main btspi struct
  * return: zero if spi_sync_transfer is success
  */
-static int btspi_single_transfer(struct btspi_priv *spi_drv)
+static int btspi_single_transfer(struct btspi_priv *spi_drv,  struct spi_message *msg)
 {
 	int ret = 0;
 	BTSPI_DBG(spi_drv, "%s\n",__func__);
 	mutex_lock(&spi_drv->xfer_lock);
 	BTSPI_DBG(spi_drv, "%s acquire lock\n",__func__);
-	ret = spi_sync(spi_drv->spi, &spi_drv->spi_msg1);
+	ret = spi_sync(spi_drv->spi, msg);
 	mutex_unlock(&spi_drv->xfer_lock);
 	BTSPI_DBG(spi_drv, "%s: exit\n",__func__);
 	return ret;
@@ -276,16 +309,18 @@ void* btspi_kzalloc(struct btspi_priv *spi_drv, int size)
  */
 void btspi_kfree(struct btspi_priv *spi_drv, void **ptr)
 {
-    mutex_lock(&spi_drv->mem_lock);
-    if (*ptr) {
-        atomic_dec(&spi_drv->spi_alloc_cnt);
-        BTSPI_DBG(spi_drv, "%s: Freeing mem %p Remained allocated buffers:%d\n", __func__, *ptr, atomic_read(&spi_drv->spi_alloc_cnt));
-        kfree(*ptr);
-        *ptr = NULL;
-    } else {
-        BTSPI_ERR(spi_drv, "%s:BtSpiError Ptr is null. Nothing to free \n", __func__);
-    }
-    mutex_unlock(&spi_drv->mem_lock);
+	mutex_lock(&spi_drv->mem_lock);
+	if (*ptr) {
+		atomic_dec(&spi_drv->spi_alloc_cnt);
+		BTSPI_DBG(spi_drv, "%s: Freeing mem %p Remained allocated buffers:%d\n",
+			  __func__, *ptr, atomic_read(&spi_drv->spi_alloc_cnt));
+		kfree(*ptr);
+		*ptr = NULL;
+	} else {
+		BTSPI_ERR(spi_drv, "%s:BtSpiError Ptr is null. Nothing to free\n",
+			  __func__);
+	}
+	mutex_unlock(&spi_drv->mem_lock);
 }
 
 /**
@@ -317,10 +352,10 @@ static int btspi_soft_reset(struct btspi_priv *spi_drv)
 {
 	struct spi_transfer *xfer;
 	int ret;
-	u32 addr,val = 0;
-	BTSPI_DBG(spi_drv,"%s",__func__);
+	u32 addr, val = 0;
 
-	u8* soft_reset_buf = btspi_kzalloc(spi_drv, IRQ_WRITE_SIZE);
+	BTSPI_DBG(spi_drv, "%s", __func__);
+	u8 *soft_reset_buf = btspi_kzalloc(spi_drv, IRQ_WRITE_SIZE);
 
 	if (!soft_reset_buf) {
 		BTSPI_ERR(spi_drv, "%s:BtSpiError mem alloc failed\n",__func__);
@@ -338,7 +373,7 @@ static int btspi_soft_reset(struct btspi_priv *spi_drv)
 	xfer->tx_buf = soft_reset_buf;
 	xfer->len = IRQ_WRITE_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
-	ret = btspi_single_transfer(spi_drv);
+	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1);
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv,"%s: write failed =  %d\n",__func__, ret);
 		goto end;
@@ -352,10 +387,11 @@ end:
 	return ret;
 }
 
-static void btspi_reinit_xfer(struct spi_transfer* xfer, int size)
+static void btspi_reinit_xfer(struct spi_transfer *xfer, int size)
 {
 	int i;
-	for(i = 0; i < size; i++) {
+
+	for (i = 0; i < size; i++) {
 		xfer[i].tx_buf = NULL;
 		xfer[i].rx_buf = NULL;
 		xfer[i].len = 0;
@@ -374,12 +410,12 @@ static void btspi_reinit_xfer(struct spi_transfer* xfer, int size)
 static int prepare_notifiers(struct btspi_priv *spi_drv,
 						struct spi_transfer *xfer, int index, int data_len)
 {
-	//prepare HLEN
+	/* prepare HLEN */
 	u8 cmnd = SPI_WRITE_OPCODE;
 	u8 *txbuf, *txbuf1;
 	u32 val = HOST_IRQ;
 	int offset;
-	u32 addr;//, len;
+	u32 addr;
 	if (spi_drv->mem_mngr.notifier_one == NULL ||
 	    spi_drv->mem_mngr.notifier_two == NULL) {
 		BTSPI_ERR(spi_drv, "%s:BtSpiError buffer is null",__func__);
@@ -412,8 +448,58 @@ static int prepare_notifiers(struct btspi_priv *spi_drv,
 	addr = cpu_to_be32(addr);
 	memcpy(txbuf1 + offset, &addr, ADDR_BYTES);
 	offset += ADDR_BYTES;
-	memcpy(txbuf1 + offset,&val, 4);
+	memcpy(txbuf1 + offset, &val, 4);
 	return 0;
+}
+
+/**
+ * btspi_build_transfer_v2: build spi tx msg
+ * @spi_drv: pointer to main btspi struct
+ * @tx_buf: pointer to tx buffer
+ * @rx_buf: pointer to rx buffer
+ * @payload_len: payload length
+ * @len: total length of tx buffer
+ * return: zero on success, non-zero otherwise
+ */
+ static int btspi_build_transfer_v2(struct btspi_priv *spi_drv,
+			u8* tx_buf, u8* rx_buf, int payload_len, int len, bool update_hlen) {
+	struct spi_transfer *xfer;
+	u8 ret;
+
+	BTSPI_DBG(spi_drv,"%s\n",__func__);
+	mutex_lock(&spi_drv->sleep_lock);
+	BTSPI_DBG(spi_drv,"%s: len = %d, payload = %d\n",__func__, len, payload_len);
+
+	xfer = &spi_drv->spi_tx_xfer1;
+	btspi_reinit_xfer(xfer, 1);
+	xfer->tx_buf = tx_buf;
+	xfer->rx_buf = rx_buf;
+	xfer->len = len;
+	xfer->speed_hz = spi_drv->spi_max_freq;
+	spi_drv->client.HBUF_LEN = update_hlen?payload_len:0;
+#ifdef CONFIG_AGGRESSIVE_SLEEP
+	if (spi_drv->client_state == ASLEEP && update_hlen && (!gpio_get_value(spi_drv->gpio))) {
+		mod_timer(&spi_drv->client_sleep_timer, jiffies + msecs_to_jiffies(CLIENT_WAKE_TIME_OUT));
+		btspi_wakeup_sequence(spi_drv);
+		if (spi_drv->client_state == AWAKE) {
+			BTSPI_DBG(spi_drv, "%s:reset mod timer to 100msec\n",__func__);
+			mod_timer(&spi_drv->client_sleep_timer, jiffies + msecs_to_jiffies(SPI_CLIENT_SLEEP_TIME_MS));
+		}
+		BTSPI_DBG(spi_drv, "%s: After wakeup sequence client state = %d\n",__func__, spi_drv->client_state);
+		if (spi_drv->client_state == CLIENT_WAKEUP)
+			btspi_nop_cmd(spi_drv);
+	} else if (update_hlen &&
+		(spi_drv->client_state != AWAKE || gpio_get_value(spi_drv->gpio) || spi_drv->context_read_pending)) {
+		btspi_nop_cmd(spi_drv);
+		BTSPI_DBG(spi_drv, "%s: After nop client state = %d\n",__func__, spi_drv->client_state);
+	}
+#endif
+	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_tx_msg1);
+	if (ret < 0) {
+		BTSPI_ERR(spi_drv, "%s:SpiCnssError SPI transaction failed\n",__func__);
+	}
+	mutex_unlock(&spi_drv->sleep_lock);
+	return ret;
 }
 
 /**
@@ -500,35 +586,57 @@ static int btspi_prepare_xfer(struct btspi_priv *spi_drv,
 	u8 *rx_buf = NULL;
 	u8 cmnd;
 	int alloc_size = 0;
-	int offset = 0, ret, payload_len;//, len = 0;
-	u32 addr;
+	int offset = 0, ret;//, len = 0;
+	u32 addr, payload_len;
 	if (cmd == USER_WRITE) {
 		bool peri = false;
 		u8 proto_ind = usr_pkt->user_req.proto_ind;
 		u8 end_point = usr_pkt->user_req.end_point;
+
 		BTSPI_DBG(spi_drv,"%s: proto_ind = %d; end_point = %d\n",__func__, proto_ind, end_point);
-		 if (spi_drv->add_header) {
+
+		// decide length
+		if (spi_drv->add_header) 
 			alloc_size = usr_pkt->user_req.data_len + PROTO_BYTE;
-			if (is_peri_cmd(proto_ind)) {
-				alloc_size++;
-				peri = true;
-			}
-		 } else {
+		 else
 			alloc_size = usr_pkt->user_req.data_len;
-		 }
+		if (spi_drv->add_header && is_peri_cmd(proto_ind)) {
+			alloc_size++;
+			peri = true;
+		}
 		payload_len = alloc_size;
 		alloc_size += ((alloc_size % DATA_WORD_LEN)?
 					DATA_WORD_LEN - (alloc_size % DATA_WORD_LEN) : 0);
+		
+		// for SPI v2 lenght parameter is word aligned
+		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+			payload_len = alloc_size/DATA_WORD_LEN;
+			// an extra 4 byte which has len
+			alloc_size += REGISTER_LEN; 
+		}
 		alloc_size += ADDR_BYTES + CMD_SIZE;
-		tx_buf = spi_drv->mem_mngr.tx_payload;
-		memset(tx_buf, 0, spi_drv->client.HBUF_SIZE);
-		cmnd = SPI_WRITE_OPCODE;
 
+		tx_buf = spi_drv->mem_mngr.tx_payload;
+	//	memset(tx_buf, 0, alloc_size);
+
+		// Copy Write opcode
+		cmnd = SPI_WRITE_OPCODE;
 		memcpy(tx_buf + offset, &cmnd, sizeof(cmnd));
 		offset += sizeof(cmnd);
-		addr = cpu_to_be32(spi_drv->client.HBUF_BASE_ADDR);
-		memcpy(tx_buf+sizeof(cmnd), &addr, ADDR_BYTES);
-		offset += ADDR_BYTES;
+
+		// Copy address
+		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+			addr = cpu_to_be32(spi_drv->client.HBUF_LEN_ADDR);
+		} else {
+			addr = cpu_to_be32(spi_drv->client.HBUF_BASE_ADDR);
+		}
+		memcpy(tx_buf+offset, &addr, ADDR_BYTES);
+		offset += sizeof(addr);
+		// SPI V2 need HLEN to be appended
+		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+			memcpy(tx_buf+offset, &payload_len, sizeof(u32));
+			offset += sizeof(addr);
+		}
 
 		if (spi_drv->add_header) {
 			memcpy(tx_buf+offset, &proto_ind, PROTO_BYTE);
@@ -544,7 +652,11 @@ static int btspi_prepare_xfer(struct btspi_priv *spi_drv,
 		spi_stub_driver_process_incoming_cmd(&tx_buf[5], rx_buf, payload_len);
 		ret = 0;
 #else
-		ret = btspi_build_transfer(spi_drv, tx_buf, rx_buf, payload_len, alloc_size, true);
+		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+			ret = btspi_build_transfer_v2(spi_drv, tx_buf, rx_buf, payload_len, alloc_size, true);
+		} else {
+			ret = btspi_build_transfer(spi_drv, tx_buf, rx_buf, payload_len, alloc_size, true);
+		}
 #endif
 		return ret;
 	}
@@ -622,7 +734,7 @@ static int btspi_send_byte_cmd(struct btspi_priv *spi_drv, int cmd)
 {
 	u32 addr;
 	u8 *txbuf;
-	int ret;
+	int ret, index = 0;
 	BTSPI_DBG(spi_drv,"%s",__func__);
 	if (spi_drv->client_state == ASLEEP) {
 		return 1;
@@ -637,15 +749,32 @@ static int btspi_send_byte_cmd(struct btspi_priv *spi_drv, int cmd)
 		BTSPI_ERR(spi_drv, "%s: BtSpiError buffer is null\n", __func__);
 		return -ENOMEM;
 	}
+	if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+		addr = cpu_to_be32(spi_drv->client.HBUF_LEN_ADDR);
+	} else {
+		addr = cpu_to_be32(spi_drv->client.HBUF_BASE_ADDR);
+	}
 	txbuf = spi_drv->mem_mngr.single_byte_cmd_buf;
-	txbuf[0] = SPI_WRITE_OPCODE;
-	addr = cpu_to_be32(spi_drv->client.HBUF_BASE_ADDR);
-	memcpy(&txbuf[1], &addr, ADDR_BYTES);
-	txbuf[CMD_BYTE_OFFSET] = cmd;
+	txbuf[index] = SPI_WRITE_OPCODE;
+	index = 1;
+	// copy address
+	memcpy(&txbuf[index], &addr, ADDR_BYTES);
+	index += ADDR_BYTES;
+	if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+		u32 len = 1;
+		memcpy(&txbuf[index], &len, 4);
+		index += 4;
+	}
+	
+	txbuf[index] = cmd;
 	if (cmd == SLEEP_CMD_BYTE) {
 		spi_drv->client_state = ASLEEP;
 	}
-	ret = btspi_build_transfer(spi_drv, txbuf, NULL, 1, IRQ_WRITE_SIZE, false);
+	if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+		 ret = btspi_build_transfer_v2(spi_drv, txbuf, NULL, 1, SPI_V2_SINGLE_BUF_LEN, cmd != SLEEP_CMD_BYTE);
+	} else {
+		ret = btspi_build_transfer(spi_drv, txbuf, NULL, 1, IRQ_WRITE_SIZE, false);
+	}
 	return ret;
 }
 #endif
@@ -668,8 +797,8 @@ static int btspi_read_len(struct btspi_priv *spi_drv)
 			BTSPI_ERR(spi_drv, "%s:BtSpiError buffer is null\n",__func__);
 			goto err;
 	}
-	memset(spi_drv->mem_mngr.len_tx_buf, 0, FREAD_TX_SIZE + (2* FREAD_RX_SIZE));
-	memset(spi_drv->mem_mngr.len_rx_buf, 0, FREAD_TX_SIZE + (2* FREAD_RX_SIZE));
+	//memset(spi_drv->mem_mngr.len_tx_buf, 0, FREAD_TX_SIZE + (2* FREAD_RX_SIZE));
+	//memset(spi_drv->mem_mngr.len_rx_buf, 0, FREAD_TX_SIZE + (2* FREAD_RX_SIZE));
 	clen_rx_buf = spi_drv->mem_mngr.len_rx_buf;
 	clen_tx_buf =  spi_drv->mem_mngr.len_tx_buf;
 	xfer = &spi_drv->spi_xfer1;
@@ -682,7 +811,7 @@ static int btspi_read_len(struct btspi_priv *spi_drv)
 	memcpy(&clen_tx_buf[1], &addr, ADDR_BYTES);
 	xfer->len = FREAD_TX_SIZE + (2* FREAD_RX_SIZE);
 	xfer->speed_hz = spi_drv->spi_max_freq;
-	ret = btspi_single_transfer(spi_drv);
+	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1); 
 	BTSPI_DBG(spi_drv,"%s: spi xfer returned\n",__func__);
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv, "%s:BtSpiError spi xfer failed to read hlen\n",__func__);
@@ -728,7 +857,7 @@ static int btspi_clear_irq(struct btspi_priv *spi_drv)
 		}
 		local_alloc = true;
 	}
-	memset(spi_drv->client_irq_buf, 0, IRQ_WRITE_SIZE);
+	//memset(spi_drv->client_irq_buf, 0, IRQ_WRITE_SIZE);
 	spi_drv->client_irq_buf[0] = SPI_WRITE_OPCODE;
 	addr = spi_drv->client.CHINT_BASE_ADDR;
 	addr = cpu_to_be32(addr);
@@ -740,7 +869,7 @@ static int btspi_clear_irq(struct btspi_priv *spi_drv)
 	xfer->len = IRQ_WRITE_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
 
-	ret = btspi_single_transfer(spi_drv);
+	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1); 
 	BTSPI_DBG(spi_drv,"%s spi xfer returned\n",__func__);
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv, "%s:BtSpiError spi xfer failed to clear clen\n",__func__);
@@ -809,9 +938,9 @@ int btspi_wakeup_client(struct btspi_priv *spi_drv, int retry)
  */
 static int __btspi_read_msg(struct btspi_priv *spi_drv)
 {
-	int i, read, ret = 0;
+	int i, read, ret = 0, index = 0;
 	u8 cmd = SPI_FREAD_OPCODE;
-	u8 index = FREAD_TX_SIZE;
+	u32 len, rx_len;
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 	u8 length = 0;
 #endif
@@ -840,12 +969,17 @@ static int __btspi_read_msg(struct btspi_priv *spi_drv)
 				return -ENOMEM;
 		}
 		rx_buf = spi_drv->mem_mngr.rx_payload;
-		memset(rx_buf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
 		tx_buf = spi_drv->mem_mngr.rx_cmd_buf;
-		memset(tx_buf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+
+	//memset(rx_buf, 0, spi_drv->client.CBUF_SIZE + FREAD_TX_SIZE);
+		//memset(tx_buf, 0, spi_drv->client.CBUF_SIZE + FREAD_TX_SIZE);
+
 		memcpy(tx_buf, &cmd, sizeof(cmd));
+		index += sizeof(cmd);
 		addr = cpu_to_be32(spi_drv->client.CBUF_BASE_ADDR);
-		memcpy(tx_buf+sizeof(cmd), &addr, ADDR_BYTES);
+		memcpy(tx_buf+index, &addr, ADDR_BYTES);
+		index += ADDR_BYTES;
+
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 		length = spi_stub_driver_read(tx_buf, rx_buf);
 		BTSPI_INFO(spi_drv,"%s: read complete; length = %d\n", __func__, length);
@@ -857,9 +991,16 @@ static int __btspi_read_msg(struct btspi_priv *spi_drv)
 		xfer->tx_buf = tx_buf;
 		xfer->rx_buf = rx_buf;
 		xfer->speed_hz = spi_drv->spi_max_freq;
-		xfer->len = FREAD_TX_SIZE + spi_drv->client.CBUF_LEN;
-		//ret = spi_sync(spi_drv->spi, &spi_drv->spi_msg1);
-		ret = btspi_single_transfer(spi_drv);
+		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+			len = FREAD_TX_SIZE + (spi_drv->client.CBUF_LEN * DATA_WORD_LEN);
+			rx_len = (spi_drv->client.CBUF_LEN * DATA_WORD_LEN);
+			spi_drv->client.CBUF_LEN = 0;
+		} else {
+			len = FREAD_TX_SIZE + spi_drv->client.CBUF_LEN;
+			rx_len = spi_drv->client.CBUF_LEN;
+		}
+		xfer->len = len;
+		ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1); 
 		if (ret < 0) {
 			BTSPI_ERR(spi_drv,"%s: spi transaction failed\n",__func__);
 			return ret;
@@ -868,16 +1009,10 @@ static int __btspi_read_msg(struct btspi_priv *spi_drv)
 loop_back:
 		index = 0;
 #endif
+		index = FREAD_TX_SIZE;
 		BTSPI_INFO(spi_drv,"%s: data valid, 1st = %x, 2nd = %x\n", __func__, rx_buf[index], rx_buf[index+1]);
 		if(is_rx_data_valid(&rx_buf[index])) {
 			int usr = 1;
-		# if 0
-			if (is_peri_cmd(rx_buf[index])) {
-				usr = rx_buf[index + 1];
-			} else {
-				usr = get_usr(rx_buf[index]);
-			}
-		#endif
 			BTSPI_INFO(spi_drv,"%s: data valid, usr = %d\n", __func__, usr);
 			if (spi_drv->user[usr].fifo_full) {
 				BTSPI_INFO(spi_drv,"%s: host buffer full, dont clear CBUF LEN\n", __func__);
@@ -887,12 +1022,14 @@ loop_back:
 				btspi_parse_and_enqueue(spi_drv, rx_buf, length);
 				spi_drv->client.CBUF_LEN = 0;
 #else
-				btspi_parse_and_enqueue(spi_drv, rx_buf, spi_drv->client.CBUF_LEN);
-				ret = btspi_clear_clen(spi_drv);
-				if(ret < 0) {
-					BTSPI_ERR(spi_drv,"%s: spi xfer to clear clen failed\n",__func__);
-				} else {
-					spi_drv->client.CBUF_LEN = 0;
+				btspi_parse_and_enqueue(spi_drv, rx_buf, rx_len);
+				if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V1) {
+					ret = btspi_clear_clen(spi_drv);
+					if(ret < 0) {
+						BTSPI_ERR(spi_drv,"%s: spi xfer to clear clen failed\n",__func__);
+					} else {
+						spi_drv->client.CBUF_LEN = 0;
+					}
 				}
 #endif
 				spi_drv->read_pending =  false;
@@ -934,7 +1071,7 @@ static void btspi_read_msg(struct kthread_work *work)
 			BTSPI_ERR(spi_drv, "%s:BtSpiError failed\n",__func__);
 		}
 	} else {
-		BTSPI_ERR(spi_drv, "%s:BtSpiError CBUF LEN is cleared, ignore read request\n",__func__);
+		BTSPI_DBG(spi_drv, "%s:BtSpiError CBUF LEN is cleared, ignore read request\n",__func__);
 	}
 	mutex_unlock(&spi_drv->read_lock);
 #ifdef CONFIG_AGGRESSIVE_SLEEP
@@ -1157,22 +1294,195 @@ err:
 	return ret;
 }
 
+static int btspi_reallocate_memory(struct btspi_priv *spi_drv)
+{
+	int ret = 0;
+	int tx_payload_len;
+	int rx_payload_len;
+	int notifier_size;
+	int clen_read_len;
+
+	BTSPI_ERR(spi_drv, "%s\n",__func__);
+
+	btspi_kfree(spi_drv, (void **)&spi_drv->mem_mngr.tx_payload );
+	btspi_kfree(spi_drv, (void **)&spi_drv->mem_mngr.rx_payload );
+	btspi_kfree(spi_drv, (void **)&spi_drv->mem_mngr.rx_cmd_buf);
+	btspi_kfree(spi_drv, (void **)&spi_drv->mem_mngr.single_byte_cmd_buf);
+	btspi_kfree(spi_drv, (void **)&spi_drv->mem_mngr.len_rx_buf);
+	btspi_kfree(spi_drv, (void **)&spi_drv->mem_mngr.len_tx_buf);
+	
+	if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+		//-------------------------------------------------
+		// opcode  | Address | HLEN    | HBUF
+		// 1 byte  | 4 bytes | 4 bytes | HBUF_SIZE
+		//-------------------------------------------------
+		tx_payload_len = spi_drv->client.HBUF_SIZE + SPI_V2_TX_PAYLOAD_LEN;
+		//-------------------------------------------------
+		// opcode  | DUMMY BYTES | CBUF
+		// 1 byte  | 4 bytes     | HBUF_SIZE
+		//-------------------------------------------------
+		rx_payload_len = spi_drv->client.CBUF_SIZE + SPI_V2_RX_PAYLOAD_LEN;
+		//-------------------------------------------------
+		// opcode  | Address | HLEN    | HBUF
+		// 1 byte  | 4 bytes | 4 bytes |  1 byte
+		//-------------------------------------------------
+		notifier_size = SPI_V2_SINGLE_BUF_LEN;
+		// This is nothing but CRF size
+		clen_read_len =  SPI_V2_CRF_LEN;
+	} else {
+		//-------------------------------------------------
+		// opcode  | Address | HBUF
+		// 1 byte  | 4 bytes | HBUF_SIZE
+		//-------------------------------------------------
+		tx_payload_len = spi_drv->client.HBUF_SIZE + 2* REGISTER_LEN;
+		//-------------------------------------------------
+		// opcode  | DUMMY BYTES | CBUF
+		// 1 byte  | 4 bytes     | HBUF_SIZE
+		//-------------------------------------------------
+		rx_payload_len = spi_drv->client.CBUF_SIZE + FREAD_TX_SIZE;
+		//-------------------------------------------------
+		// opcode  | HLEN/HCINT  | Data
+		// 1 byte  | 4 bytes     | 4
+		//-------------------------------------------------
+		notifier_size = NOTIFIER_WRITE_SIZE;
+		clen_read_len = FREAD_TX_SIZE + 2*FREAD_RX_SIZE;
+	}
+	
+	spi_drv->mem_mngr.tx_payload = btspi_kzalloc(spi_drv, tx_payload_len);
+	if (!spi_drv->mem_mngr.tx_payload) {
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrortx_payload failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	spi_drv->mem_mngr.rx_payload = btspi_kzalloc(spi_drv, rx_payload_len);
+	if (!spi_drv->mem_mngr.rx_payload) {
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	// ToDo This can be reused with mem_mngr.rx_payload in SPI V2.
+	spi_drv->mem_mngr.rx_cmd_buf = btspi_kzalloc(spi_drv, rx_payload_len);
+	if (!spi_drv->mem_mngr.rx_cmd_buf) {
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	spi_drv->mem_mngr.single_byte_cmd_buf = btspi_kzalloc(spi_drv, notifier_size);
+	if (!spi_drv->mem_mngr.single_byte_cmd_buf) {
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrorsingle_byte_cmd_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	spi_drv->mem_mngr.len_rx_buf = btspi_kzalloc(spi_drv, clen_read_len);
+	if (!spi_drv->mem_mngr.len_rx_buf) {
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrorlen_rx_byte failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	spi_drv->mem_mngr.len_tx_buf = btspi_kzalloc(spi_drv, clen_read_len);
+	if (!spi_drv->mem_mngr.len_tx_buf) {
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrorlen_tx_byte failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+err:
+	if (ret < 0) {
+		btspi_free_allocated_memory(spi_drv);
+	}
+	return ret;
+}
+
+static int btspi_read_v2_crf(struct btspi_priv *spi_drv)
+{
+	struct spi_transfer *xfer;
+	u8 ret, *clen_rx_buf, *clen_tx_buf, index;
+	u32 addr,clen, hlen;
+
+	BTSPI_DBG(spi_drv, "%s\n", __func__);
+
+	clen_tx_buf = spi_drv->mem_mngr.len_tx_buf;
+	clen_rx_buf = spi_drv->mem_mngr.len_rx_buf;
+	if (clen_tx_buf == NULL || clen_rx_buf == NULL) {
+		BTSPI_ERR(spi_drv, "%s no memory either of them clen_tx_buf/clen_rx_buf  \n", __func__);
+		return -ENOMEM;
+	}
+
+//	memset(clen_tx_buf, 0, SPI_V2_CRF_LEN);
+//	memset(clen_rx_buf, 0, SPI_V2_CRF_LEN);
+
+	xfer = &spi_drv->spi_xfer1;
+	btspi_reinit_xfer(xfer, 1);
+	xfer->tx_buf = clen_tx_buf;
+	xfer->rx_buf = clen_rx_buf;
+
+	clen_tx_buf[0] = SPI_FREAD_OPCODE;
+	addr = cpu_to_be32(spi_drv->client.buffer_pointer);
+	memcpy(&clen_tx_buf[1], &addr, ADDR_BYTES);
+	xfer->len = SPI_V2_CRF_LEN;
+	xfer->speed_hz = spi_drv->spi_max_freq;
+	
+	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1);
+	BTSPI_DBG(spi_drv,"%s: bspi xfer returned\n",__func__);
+	if (ret < 0) {
+		BTSPI_ERR(spi_drv, "%s:SpiCnssError spi xfer failed to read hlen\n",__func__);
+		return ret;
+	}
+
+	//ignore 4 bytes of HCINT
+	index = FREAD_TX_SIZE + REGISTER_LEN; 
+
+	if (clen_rx_buf[index] && 0x01 == 1) {
+		BTSPI_DBG(spi_drv,"%s: interrupt to read client data\n",__func__);
+	}
+
+	if (clen_rx_buf[index] && 0x10 == 1) {
+		BTSPI_DBG(spi_drv,"%s: Ack for hbuf empty\n",__func__);
+	}
+
+	//move to CLEN
+	index += REGISTER_LEN;
+	clen = ((clen_rx_buf[index + 3]) << 24 |  (clen_rx_buf[index + 2]) << 16 |
+					(clen_rx_buf[index + 1]) << 8 | clen_rx_buf[index]);
+	
+	index += REGISTER_LEN;
+	hlen = ((clen_rx_buf[index + 3]) << 24 | (clen_rx_buf[index + 2]) << 16 |
+					(clen_rx_buf[index + 1]) << 8 | clen_rx_buf[index]);
+
+	if (clen > spi_drv->client.CBUF_SIZE || hlen > spi_drv->client.HBUF_SIZE) {
+		BTSPI_ERR(spi_drv,"%s: SpiCnssError invalid clen/hlen\n",__func__);
+		return -EINVAL;
+	}
+	spi_drv->client.CBUF_LEN = clen;
+	spi_drv->client.HBUF_LEN = hlen;
+	BTSPI_DBG(spi_drv,"%s: CLEN = %d, HLEN = %d\n",__func__, spi_drv->client.CBUF_LEN, spi_drv->client.HBUF_LEN);
+
+	return ret;
+}
+
 static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 {
 	int ret = 0;
+	enum spi_protocol_version current_spi_protocol_version;
 #ifndef CONFIG_SPI_LOOPBACK_ENABLED
 	struct spi_transfer *xfer;
 #endif
 	BTSPI_ERR(spi_drv,"%s\n",__func__);
 	u8 *txbuf,*rxbuf, cmd = 0;
-	u32 addr = 0;
+	u32 addr = 0, CBUF_SIZE, HBUF_SIZE;
 	u8 index =0;
 
+	CBUF_SIZE = spi_drv->client.CBUF_SIZE;
+	HBUF_SIZE = spi_drv->client.HBUF_SIZE;
 	txbuf = spi_drv->mem_mngr.rx_cmd_buf;
 	rxbuf = spi_drv->mem_mngr.rx_payload;
 	BTSPI_DBG(spi_drv, "%s: memsetting\n",__func__);
-	memset(txbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
-	memset(rxbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+//	memset(txbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+//	memset(rxbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
 	BTSPI_DBG(spi_drv, "%s: memsetting done\n",__func__);
 	cmd |= SPI_FREAD_OPCODE;
 	memcpy(txbuf, &cmd, sizeof(u8));
@@ -1188,7 +1498,7 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 	xfer->len = FREAD_TX_SIZE + CONTEXT_INFO_READ_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
 	BTSPI_DBG(spi_drv, "%s: calling single transfer\n",__func__);
-	ret = btspi_single_transfer(spi_drv);
+	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1); 
 #endif
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv, "%s:BtSpiError context info read failed\n",__func__);
@@ -1197,8 +1507,10 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 		return ret;
 	}
 	BTSPI_DBG(spi_drv, "%s: calling single transfer\n",__func__);
+	current_spi_protocol_version = spi_drv->spi_protocol_ver;
 	if (rxbuf != NULL) {
 		index = FREAD_TX_SIZE;
+		spi_drv->spi_protocol_ver =  rxbuf[index];
 		index++;//skip protocol version
 		spi_drv->client.buffer_pointer = 0;
 		spi_drv->client.buffer_pointer = rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index];
@@ -1206,21 +1518,51 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 		spi_drv->client.HBUF_SIZE = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
 		index +=4;
 		spi_drv->client.CBUF_SIZE = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
-		index += 4;
-		spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
-		index += 4;
-		spi_drv->client.CHINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
+		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+			spi_drv->client.HCINT_BASE_ADDR = spi_drv->client.buffer_pointer;
+			spi_drv->client.CHINT_BASE_ADDR = spi_drv->client.HCINT_BASE_ADDR + REGISTER_LEN;
+			spi_drv->client.CBUF_LEN_ADDR = spi_drv->client.CHINT_BASE_ADDR + REGISTER_LEN;
+			spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.CBUF_LEN_ADDR + REGISTER_LEN;
+			// as per spec this will be BUFF_POINTER + 0x10
+			spi_drv->client.HBUF_BASE_ADDR =  spi_drv->client.HBUF_LEN_ADDR + REGISTER_LEN;
+			// as per spec this will be BUFF_POINTER + 0x80
+			spi_drv->client.CBUF_BASE_ADDR =  spi_drv->client.buffer_pointer + SPI_V2_CBUF_BASE_ADDR_OFFSET;
+		} else {
+			index += 4;
+			spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
+			index += 4;
+			spi_drv->client.CHINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
 
-		spi_drv->client.CBUF_LEN_ADDR = spi_drv->client.buffer_pointer;
-		spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.buffer_pointer + sizeof(u32);
-		spi_drv->client.HBUF_BASE_ADDR = spi_drv->client.HBUF_LEN_ADDR + sizeof(u32);
-		spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.HBUF_BASE_ADDR + spi_drv->client.HBUF_SIZE;
+			spi_drv->client.CBUF_LEN_ADDR = spi_drv->client.buffer_pointer;
+			spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.buffer_pointer + sizeof(u32);
+			spi_drv->client.HBUF_BASE_ADDR = spi_drv->client.HBUF_LEN_ADDR + sizeof(u32);
+			spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.HBUF_BASE_ADDR + spi_drv->client.HBUF_SIZE;
+		}
 
+		BTSPI_ERR(spi_drv,"%s: SPI Protocol Version = %d\n", __func__, spi_drv->spi_protocol_ver);
 		BTSPI_ERR(spi_drv,"%s: HBUF_SIZE = %x, CBUF_SIZE = %x\n", __func__, spi_drv->client.HBUF_SIZE, spi_drv->client.CBUF_SIZE);
 		BTSPI_ERR(spi_drv,"%s: buffer_pointer = %x, CBUF_LEN_ADDR = %x, HBUF_LEN_ADDR = %x\n",
 			__func__, spi_drv->client.buffer_pointer, spi_drv->client.CBUF_LEN_ADDR,spi_drv->client.HBUF_LEN_ADDR);
 		BTSPI_ERR(spi_drv,"%s: HCINT_BASE_ADDR = %x, CHINT_BASE_ADDR = %x, HBUF_BASE_ADDR = %x, CBUF_BASE_ADDR = %x\n", __func__, spi_drv->client.HCINT_BASE_ADDR, spi_drv->client.CHINT_BASE_ADDR,spi_drv->client.HBUF_BASE_ADDR, spi_drv->client.CBUF_BASE_ADDR);
 
+		
+		if (current_spi_protocol_version != spi_drv->spi_protocol_ver) {
+			BTSPI_ERR(spi_drv, "%s change in protocol version from %d to %d", __func__,
+				(int)current_spi_protocol_version, (int)spi_drv->spi_protocol_ver);
+			btspi_reallocate_memory(spi_drv);
+		} else if(((CBUF_SIZE != spi_drv->client.CBUF_SIZE) || (HBUF_SIZE != spi_drv->client.HBUF_SIZE))) {
+			BTSPI_ERR(spi_drv, "%s: change in CBUF or HBUF size\n", __func__);
+			btspi_reallocate_memory(spi_drv);
+		}
+
+		if (((current_spi_protocol_version != spi_drv->spi_protocol_ver) ||
+			((CBUF_SIZE != spi_drv->client.CBUF_SIZE) || (HBUF_SIZE != spi_drv->client.HBUF_SIZE))) &&
+			spi_drv->context_sync_ongoing) {
+			BTSPI_ERR(spi_drv, "%s change in protocol notifying done", __func__);
+			spi_drv->context_sync_ongoing = false;
+			wake_up_interruptible(&spi_drv->sync_wait);
+		}
+		
 	}
 	return ret;
 }
@@ -1235,9 +1577,6 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq)
 {
 	int ret = 0;
-#ifndef CONFIG_SPI_LOOPBACK_ENABLED
-	struct spi_transfer *xfer;
-#endif
 	BTSPI_DBG(spi_drv,"%s\n",__func__);
 	if (is_irq) {
 		mutex_lock(&spi_drv->read_lock);
@@ -1246,92 +1585,37 @@ static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq)
 			spi_drv->client_state = AWAKE;
 			btspi_nop_cmd(spi_drv);
 		}
-		if (spi_drv->read_context_buffer) {
+		if (spi_drv->context_sync_ongoing) {
 			BTSPI_ERR(spi_drv, "%s: reading context info", __func__);
 			ret = btspi_read_base_context_info(spi_drv);
 		}
-		btspi_clear_irq(spi_drv);
-		ret = btspi_read_len(spi_drv);
-		if ((ret >= 0) && spi_drv->state_transition &&
-			gpio_get_value(spi_drv->gpio)) {
-			BTSPI_ERR(spi_drv,"%s: IRQ failed to clear after wakeup, retrying",__func__);
-			btspi_clear_irq(spi_drv);//if Peri waking up from sleep misses first clear irq
+		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V1) {
+			btspi_clear_irq(spi_drv);
 			ret = btspi_read_len(spi_drv);
 			if (ret < 0) {
 				BTSPI_ERR(spi_drv, "%s:BtSpiError read len failed\n",__func__);
 				return ret;
 			}
-			spi_drv->state_transition = false;
+			if ((ret >= 0) && spi_drv->state_transition &&
+				gpio_get_value(spi_drv->gpio)) {
+				BTSPI_ERR(spi_drv,"%s: IRQ failed to clear after wakeup, retrying",__func__);
+				btspi_clear_irq(spi_drv);//if Peri waking up from sleep misses first clear irq
+				ret = btspi_read_len(spi_drv);
+				if (ret < 0) {
+					BTSPI_ERR(spi_drv, "%s:SpiCnssError read len failed\n",__func__);
+					mutex_unlock(&spi_drv->read_lock);
+					return ret;
+				}
+				spi_drv->state_transition = false;
+			}
+		} else {
+			// read SPI CRF
+			ret = btspi_read_v2_crf(spi_drv);
 		}
-		//btspi_read_clen(spi_drv);
-		//btspi_read_hlen(spi_drv);
 		mutex_unlock(&spi_drv->read_lock);
 	} else {
-		u8 *txbuf,*rxbuf, cmd = 0;
-		u32 addr = 0;
-		u8 index =0;
-		if (spi_drv->mem_mngr.rx_cmd_buf == NULL ||
-				spi_drv->mem_mngr.rx_payload == NULL) {
-				BTSPI_ERR(spi_drv, "%s: BtSpiError buffer is null\n", __func__);
-				return -ENOMEM;
-			}
-
-		txbuf = spi_drv->mem_mngr.rx_cmd_buf;
-		rxbuf = spi_drv->mem_mngr.rx_payload;
-		BTSPI_DBG(spi_drv, "%s: memsetting\n",__func__);
-		memset(txbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
-		memset(rxbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
-		BTSPI_DBG(spi_drv, "%s: memsetting done\n",__func__);
-		cmd |= SPI_FREAD_OPCODE;
-		memcpy(txbuf, &cmd, sizeof(u8));
-		addr |= SPI_CONTEXT_INFO_BASE;
-		memcpy(txbuf+sizeof(cmd), &addr, ADDR_BYTES);
-#ifdef CONFIG_SPI_LOOPBACK_ENABLED
-		spi_stub_driver_process_incoming_cmd(txbuf, rxbuf, 9);
-#else
-		xfer = &spi_drv->spi_xfer1;
-		btspi_reinit_xfer(xfer, 1);
-		xfer->tx_buf = txbuf;
-		xfer->rx_buf = rxbuf;
-		xfer->len = FREAD_TX_SIZE + CONTEXT_INFO_READ_SIZE;
-		xfer->speed_hz = spi_drv->spi_max_freq;
-		BTSPI_DBG(spi_drv, "%s: calling single transfer\n",__func__);
-		ret = btspi_single_transfer(spi_drv);
-#endif
-		if (ret < 0) {
-			BTSPI_ERR(spi_drv, "%s:BtSpiError context info read failed\n",__func__);
-			btspi_kfree(spi_drv, (void **)&txbuf);
-			btspi_kfree(spi_drv, (void **)&rxbuf);
-			return ret;
-		}
-		BTSPI_DBG(spi_drv, "%s: calling single transfer\n",__func__);
-		if (rxbuf != NULL) {
-			index = FREAD_TX_SIZE;
-			index++;//skip protocol version
-			spi_drv->client.buffer_pointer = 0;
-			spi_drv->client.buffer_pointer = rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index];
-			index += 3;
-			spi_drv->client.HBUF_SIZE = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
-			index +=4;
-			spi_drv->client.CBUF_SIZE = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
-			index += 4;
-			spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
-			index += 4;
-			spi_drv->client.CHINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
-
-			spi_drv->client.CBUF_LEN_ADDR = spi_drv->client.buffer_pointer;
-			spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.buffer_pointer + sizeof(u32);
-			spi_drv->client.HBUF_BASE_ADDR = spi_drv->client.HBUF_LEN_ADDR + sizeof(u32);
-			spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.HBUF_BASE_ADDR + spi_drv->client.HBUF_SIZE;
-
-			BTSPI_ERR(spi_drv,"%s: HBUF_SIZE = %x, CBUF_SIZE = %x\n", __func__,
-					spi_drv->client.HBUF_SIZE, spi_drv->client.CBUF_SIZE);
-			BTSPI_ERR(spi_drv,"%s: buffer_pointer = %x, CBUF_LEN_ADDR = %x, HBUF_LEN_ADDR = %x\n", __func__, spi_drv->client.buffer_pointer,
-					spi_drv->client.CBUF_LEN_ADDR, spi_drv->client.HBUF_LEN_ADDR);
-			BTSPI_ERR(spi_drv,"%s: HCINT_BASE_ADDR = %x, CHINT_BASE_ADDR = %x, HBUF_BASE_ADDR = %x, CBUF_BASE_ADDR = %x\n", __func__, 
-					spi_drv->client.HCINT_BASE_ADDR, spi_drv->client.CHINT_BASE_ADDR,spi_drv->client.HBUF_BASE_ADDR, spi_drv->client.CBUF_BASE_ADDR);
-
-			if (!spi_drv->read_context_buffer) {
+		if (btspi_read_base_context_info(spi_drv) >= 0) { 
+			if (!spi_drv->context_sync_ongoing) {
 #ifndef CONFIG_SPI_LOOPBACK_ENABLED
 				ret = btspi_read_context_info(spi_drv, true);
 #endif
@@ -1342,6 +1626,7 @@ static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq)
 	}
 	return ret;
 }
+
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 void btspi_sleep_timeout_handler(struct timer_list *t)
 {
@@ -1528,8 +1813,8 @@ static int btspi_register_xfer(struct btspi_priv *spi_drv, u8 reg, u8 opcode)
 	}
 	tx_buf = spi_drv->mem_mngr.register_tx_buf;
 	rx_buf = spi_drv->mem_mngr.register_rx_buf;
-	memset(tx_buf, 0, REG_TX_SIZE);
-	memset(rx_buf, 0, REG_RX_SIZE);
+//	memset(tx_buf, 0, REG_TX_SIZE);
+//	memset(rx_buf, 0, REG_RX_SIZE);
 	tx_buf[0] = opcode;
 	tx_buf[1] = reg;
 
@@ -1556,7 +1841,7 @@ static int btspi_register_xfer(struct btspi_priv *spi_drv, u8 reg, u8 opcode)
 	}
 	xfer->len = REG_TX_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
-	ret = btspi_single_transfer(spi_drv);
+	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1); 
 #endif
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv, "%s:BtSpiError reg rd/wr failed = %d\n",__func__, ret);
@@ -1704,6 +1989,8 @@ static int btspi_open(struct inode *inode, struct file *filp)
 			goto end;
 		}
 	}
+	spi_drv->spi_protocol_ver = SPI_PROTOCOL_INVALID;
+	spi_drv->client.HBUF_LEN = 0;
 	if (!spi_drv->client_init) {
 		spi_drv->client_state = ASLEEP;
 		ret = btspi_controller_init(spi_drv);
@@ -1774,8 +2061,7 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 				__func__, user_req->cmd, user_req->data_len, user_req->reserved[0]);
 	//spi_drv->sleep_enabled = (user_req->reserved[0] & SPI_SLEEP_CMD_BIT);
 	spi_drv->add_header = (user_req->reserved[0] & 0x40);
-	spi_drv->read_context_buffer = 	(user_req->reserved[0] & 0x80);
-	if (user_req->cmd == USER_WRITE || user_req->cmd == 0x80) {
+	if (user_req->cmd == USER_WRITE) {
 		data_buf = btspi_kzalloc(spi_drv, user_req->data_len);
 		if (!data_buf) {
 			BTSPI_ERR(spi_drv,"%s: buffer alloc failed\n",__func__);
@@ -1791,10 +2077,38 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 	} else if (user_req->cmd == SRESET) {
 		ret = btspi_soft_reset(spi_drv);
 		goto end;
+	} else if (user_req->cmd == BTSPI_CONTEXT_SYNC) {
+		if (spi_drv->spi_protocol_ver > SPI_PROTOCOL_V1) {
+			BTSPI_ERR(spi_drv, "%s: Higher protocol version is already enabled\n",__func__);
+			ret = len;
+			return ret;
+		}
+		spi_drv->context_sync_ongoing = true;
+#ifdef CONFIG_SLEEP
+				ret = pm_runtime_get_sync(spi_drv->dev);
+				if (ret < 0) {
+					BTSPI_ERR(spi_drv, "%s:SpiCnssError Err pm get sync, with err = %d\n",__func__,ret);
+					pm_runtime_put_noidle(spi_drv->dev);
+					pm_runtime_set_suspended(spi_drv->dev);
+					return ret;
+				}
+#endif
+		btspi_send_byte_cmd(spi_drv, PROTOCOL_SWITCH_CMD_BYTE);
+		if (wait_event_interruptible_timeout(spi_drv->sync_wait,
+			spi_drv->context_sync_ongoing == false, msecs_to_jiffies(XFER_PROT_VER_CHANGE)) <= 0) {
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError err timeout for sync_wait\n",__func__);
+			return -ETIMEDOUT;
+		}
+		BTSPI_ERR(spi_drv, "%s: protocol context switch  completed, returning len = %ld\n", __func__, len);
+#ifdef CONFIG_SLEEP
+	//BTSPI_ERR(spi_drv, "%s: btspi_runtime_mark_last_busy",__func__);
+	pm_runtime_mark_last_busy(spi_drv->dev);
+	pm_runtime_put_autosuspend(spi_drv->dev);
+#endif
+	return len;
 	} else {
 		BTSPI_ERR(spi_drv,"%s: command not handled\n",__func__);
 		return -EINVAL;
-
 	}
 #ifdef CONFIG_SLEEP
 		ret = pm_runtime_get_sync(spi_drv->dev);
@@ -2032,6 +2346,7 @@ static int btspi_release(struct inode *inode, struct file *filp)
 		spi_drv->client_irq_buf = NULL;
 		spi_drv->client_init = false;
 		spi_drv->sleep_enabled = false;
+		//spi_drv->client.HBUF_LEN = 0;
 		atomic_set(&usr->rx_avail, 0);
 		usr->rskb = NULL;
 		usr->rdata_len = 0;
@@ -2199,7 +2514,7 @@ void btspi_init_params(struct btspi_priv *spi_drv)
 	INIT_LIST_HEAD(&spi_drv->tx_list);
 	INIT_LIST_HEAD(&spi_drv->rx_list);
 
-	init_completion(&spi_drv->sync_wait);
+	init_waitqueue_head(&spi_drv->sync_wait);
 	init_completion(&spi_drv->wake_wait);
 	init_completion(&spi_drv->buff_wait);
 	init_completion(&spi_drv->resume_wait);
@@ -2209,6 +2524,9 @@ void btspi_init_params(struct btspi_priv *spi_drv)
 
 	spi_message_init(&spi_drv->spi_msg1);
 	spi_message_add_tail(&spi_drv->spi_xfer1, &spi_drv->spi_msg1);
+
+	spi_message_init(&spi_drv->spi_tx_msg1);
+	spi_message_add_tail(&spi_drv->spi_tx_xfer1, &spi_drv->spi_tx_msg1);
 
 	for (i = 0; i < MAX_DEV; i++) {
 		spi_drv->user[i].is_active = false;

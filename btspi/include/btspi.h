@@ -10,8 +10,10 @@
 #include "asm-generic/errno-base.h"
 
 
-#define SPI_SOFT_RESET_BIT  BIT(0)
+#define SPI_SOFT_RESET_BIT BIT(0)
 #define SPI_SLEEP_CMD_BIT  BIT(1)
+#define REGISTER_LEN       (4)
+#define SPI_V2_CBUF_BASE_ADDR_OFFSET (0x80)
 /*
 * Protocol Indicator
 */
@@ -51,6 +53,15 @@ enum xfer_status {
 	TIMEOUT = 6,
 	OTHER,
 	INVALID_STATUS = -EINVAL,
+};
+
+/*
+* SPI Protocol Version
+*/
+enum spi_protocol_version {
+    SPI_PROTOCOL_INVALID = 0,
+    SPI_PROTOCOL_V1 = 1,
+    SPI_PROTOCOL_V2 = 2,
 };
 
 /*
