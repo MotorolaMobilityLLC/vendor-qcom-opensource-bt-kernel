@@ -712,6 +712,7 @@ struct platform_pwr_data {
 	struct nvmem_cell *nvmem_cell_fmd_chg_pon;
 	struct nvmem_cell *nvmem_cell_fmd_cnt2_stop;
 	u32 fmd_clk_gpio_id;
+	bool is_xmem_enabled;
 };
 
 int btpower_register_slimdev(struct device *dev);
@@ -736,6 +737,7 @@ int bt_aop_pdc_reconfig(struct platform_pwr_data *pdata);
 #define UWB_CMD_ACCESS_CTRL         0xbfe5
 #define UWB_GET_SSR_STATE           0xbfe6
 #define BT_CMD_FMD_OPERATION        0xbfb2
+#define BT_CMD_XMEM_ENABLED         0xbfb3
 
 #ifdef CONFIG_MSM_BT_OOBS
 #define BT_CMD_OBS_VOTE_CLOCK		0xbfd1
