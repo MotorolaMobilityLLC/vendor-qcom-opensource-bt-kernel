@@ -20,6 +20,7 @@
 #include <linux/kthread.h>
 #include <linux/pm_runtime.h>
 #include <linux/suspend.h>
+#include <linux/version.h>
 #include <linux/device.h>
 #include "btspiproto.h"
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
@@ -1982,7 +1983,11 @@ static int btspi_release(struct inode *inode, struct file *filp)
 		usr->rdata_len = 0;
 		usr->rdata = NULL;
 #ifdef CONFIG_AGGRESSIVE_SLEEP
+#if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
 		del_timer_sync(&spi_drv->client_sleep_timer);
+#else
+		timer_delete_sync(&spi_drv->client_sleep_timer);
+#endif
 #endif
 	}
 	BTSPI_ERR(spi_drv,"%s: memory alloc = %d\n",__func__, atomic_read(&spi_drv->spi_alloc_cnt));
@@ -2409,9 +2414,7 @@ static int btspi_resume(struct device *dev)
 		BTSPI_ERR(spi_drv, "%s client not suspended\n", __func__);
 		return 0;
 	}
-	BTSPI_ERR(spi_drv, "%s:SpiCnssError calling runtime resume\n", __func__);
-	btspi_runtime_resume(dev);
-	BTSPI_ERR(spi_drv, "%s:SpiCnssError Setting complete of resume\n", __func__);
+
 	complete(&spi_drv->resume_wait);
 	return 0;
 #endif
