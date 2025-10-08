@@ -122,6 +122,7 @@ static u8 *sleep_cmd_buf;*/
 static int btspi_cdev_major;
 static int btspi_alloc_count;
 #define BTSPI_SET_SLEEP_STATUS 0xBC00
+#define BTSPI_CONFIGURE_SPI_LOG 0xBC01
 #define MAX_NUM_PAGES 15
 #define BTSPI_LOG_DBG_MSG(print, dev, x...) do { \
 if (print) { \
@@ -352,5 +353,6 @@ struct btspi_priv {
 	bool read_context_buffer;
 	bool context_sync_ongoing;
 	enum spi_protocol_version spi_protocol_ver;
+	bool is_btspi_log_disabled;
 };
 #endif //__LINUX_SPI_CNSS_PROTO_H

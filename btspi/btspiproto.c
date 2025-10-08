@@ -71,14 +71,20 @@ EXPORT_SYMBOL(notification_to_schedule_wq);
  */
 void btspi_trace_log(struct device *dev, const char *fmt, ...)
 {
-	struct va_format vaf = {
-				.fmt = fmt,
-	};
-	va_list args;
-	va_start(args, fmt);
-	vaf.va = &args;
-	trace_btspi_log_info(dev_name(dev), &vaf);
-	va_end(args);
+	 struct btspi_priv *spi_drv = dev_get_drvdata(dev);
+    
+    /* Check if logging is disabled for this device */
+    if (spi_drv && spi_drv->is_btspi_log_disabled) {
+        return;
+    }
+		struct va_format vaf = {
+					.fmt = fmt,
+		};
+		va_list args;
+		va_start(args, fmt);
+		vaf.va = &args;
+		trace_btspi_log_info(dev_name(dev), &vaf);
+		va_end(args);
 }
 
 /**
@@ -268,14 +274,16 @@ static int btspi_single_transfer(struct btspi_priv *spi_drv,  struct spi_message
 void btspi_prepare_data_log(struct btspi_priv *spi_drv, char *prefix,
 										char *str, int total, int offset, int size)
 {
-	char buf[DATA_BYTES_PER_LINE * 5];
-	char data[DATA_BYTES_PER_LINE * 5];
-	int len = min(size, DATA_BYTES_PER_LINE);
+	if (!spi_drv->is_btspi_log_disabled) {
+		char buf[DATA_BYTES_PER_LINE * 5];
+		char data[DATA_BYTES_PER_LINE * 5];
+		int len = min(size, DATA_BYTES_PER_LINE);
 
-	hex_dump_to_buffer(str, len, DATA_BYTES_PER_LINE, 1, buf, sizeof(buf), false);
-	scnprintf(data, sizeof(data), "%s[%d-%d of %d]: %s", prefix, offset + 1,
-				offset + len, total, buf);
-	BTSPI_DBG(spi_drv, "%s: %s\n", __func__, data);
+		hex_dump_to_buffer(str, len, DATA_BYTES_PER_LINE, 1, buf, sizeof(buf), false);
+		scnprintf(data, sizeof(data), "%s[%d-%d of %d]: %s", prefix, offset + 1,
+					offset + len, total, buf);
+		BTSPI_DBG(spi_drv, "%s: %s\n", __func__, data);
+	}
 }
 
 /**
@@ -2057,8 +2065,10 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 		return -EFAULT;
 	}
 
-	BTSPI_DBG(spi_drv,"%s command = %d, len = %d, sleep bit = %d\n",
-				__func__, user_req->cmd, user_req->data_len, user_req->reserved[0]);
+	if (!spi_drv->is_btspi_log_disabled) {
+		BTSPI_DBG(spi_drv,"%s command = %d, len = %d, sleep bit = %d\n",
+					__func__, user_req->cmd, user_req->data_len, user_req->reserved[0]);
+	}
 	//spi_drv->sleep_enabled = (user_req->reserved[0] & SPI_SLEEP_CMD_BIT);
 	spi_drv->add_header = (user_req->reserved[0] & 0x40);
 	if (user_req->cmd == USER_WRITE) {
@@ -2347,6 +2357,7 @@ static int btspi_release(struct inode *inode, struct file *filp)
 		spi_drv->client_init = false;
 		spi_drv->sleep_enabled = false;
 		//spi_drv->client.HBUF_LEN = 0;
+		spi_drv->is_btspi_log_disabled = false;
 		atomic_set(&usr->rx_avail, 0);
 		usr->rskb = NULL;
 		usr->rdata_len = 0;
@@ -2371,7 +2382,6 @@ static long btspi_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	struct btspi_user *usr;
 	struct btspi_priv *spi_drv = NULL;
 	int ret = -1;
-
 	if (!filp || !filp->private_data) {
 		pr_err("%s Err Null pointer\n", __func__);
 		return -EINVAL;
@@ -2387,6 +2397,7 @@ static long btspi_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		return -EINVAL;
 	}
 
+	BTSPI_ERR(spi_drv,"%s: cmd %x arg %d ",__func__,cmd,(int)arg);
 	switch(cmd) {
 		case BTSPI_SET_SLEEP_STATUS: {
 			if ((int)arg == 0x01) {
@@ -2394,6 +2405,14 @@ static long btspi_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			pr_info("%s: sleep:%s", __func__,
 				(spi_drv->sleep_enabled == true ? "enabled":"disabled"));
 			}	
+			break;	
+		} 
+		case BTSPI_CONFIGURE_SPI_LOG: {
+			if ((int)arg == 0x01) {
+				spi_drv->is_btspi_log_disabled = true;
+			}
+			BTSPI_ERR(spi_drv, "%s: spi logging is %s", __func__,
+				(spi_drv->is_btspi_log_disabled == true ? "enabled":"disabled"));
 			break;	
 		} 
 	}
@@ -2771,7 +2790,7 @@ static int btspi_resume(struct device *dev)
 	struct btspi_priv *spi_drv = spi_get_drvdata(spi);
 #ifdef CONFIG_SLEEP
 
-	pr_err("%s\n", __func__);
+	BTSPI_DBG(spi_drv, "%s\n", __func__);
 
 	if (spi_drv == NULL) {
 		pr_err("%s: spi_drv is null\n",__func__);
@@ -2789,7 +2808,7 @@ static int btspi_resume(struct device *dev)
 	complete(&spi_drv->resume_wait);
 	return 0;
 #endif
-	BTSPI_ERR(spi_drv, "%s PID=%d\n", __func__, current->pid);
+	BTSPI_DBG(spi_drv, "%s PID=%d\n", __func__, current->pid);
 	return 0;
 }
 
