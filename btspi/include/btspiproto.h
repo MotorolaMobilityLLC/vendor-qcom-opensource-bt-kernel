@@ -123,6 +123,7 @@ static int btspi_cdev_major;
 static int btspi_alloc_count;
 #define BTSPI_SET_SLEEP_STATUS 0xBC00
 #define BTSPI_CONFIGURE_SPI_LOG 0xBC01
+#define BTSPI_SET_CLK_FREQ     0xBC02
 #define MAX_NUM_PAGES 15
 #define BTSPI_LOG_DBG_MSG(print, dev, x...) do { \
 if (print) { \

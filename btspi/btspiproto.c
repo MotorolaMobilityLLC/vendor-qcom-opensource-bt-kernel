@@ -22,6 +22,7 @@
 #include <linux/suspend.h>
 #include <linux/version.h>
 #include <linux/device.h>
+#include <linux/sched.h>
 #include "btspiproto.h"
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 #include "spi_stub_driver.h"
@@ -92,13 +93,14 @@ void btspi_trace_log(struct device *dev, const char *fmt, ...)
  * @id: proto ind
  * return: true if peri cmd, false otherwise
  */
+#if 0
 static bool is_peri_cmd(u8 id)
 {
 	return (id == PERI_CMD ||
 			id == PERI_DATA ||
 			id == PERI_EVT);
 }
-
+#endif
 /**
  * is_rx_data_valid: check if rx data is valid
  * @rx_buf: rx buf read from controller
@@ -597,7 +599,7 @@ static int btspi_prepare_xfer(struct btspi_priv *spi_drv,
 	int offset = 0, ret;//, len = 0;
 	u32 addr, payload_len;
 	if (cmd == USER_WRITE) {
-		bool peri = false;
+	//	bool peri = false;
 		u8 proto_ind = usr_pkt->user_req.proto_ind;
 		u8 end_point = usr_pkt->user_req.end_point;
 
@@ -608,10 +610,12 @@ static int btspi_prepare_xfer(struct btspi_priv *spi_drv,
 			alloc_size = usr_pkt->user_req.data_len + PROTO_BYTE;
 		 else
 			alloc_size = usr_pkt->user_req.data_len;
+	#if 0
 		if (spi_drv->add_header && is_peri_cmd(proto_ind)) {
 			alloc_size++;
 			peri = true;
 		}
+	#endif
 		payload_len = alloc_size;
 		alloc_size += ((alloc_size % DATA_WORD_LEN)?
 					DATA_WORD_LEN - (alloc_size % DATA_WORD_LEN) : 0);
@@ -650,11 +654,12 @@ static int btspi_prepare_xfer(struct btspi_priv *spi_drv,
 			memcpy(tx_buf+offset, &proto_ind, PROTO_BYTE);
 			offset += PROTO_BYTE;
 		}
+#if 0
 		if (peri) {
 			memcpy(tx_buf+offset, &usr_pkt->user_req.end_point, PROTO_BYTE);
 			offset += PROTO_BYTE;
 		}
-
+#endif
 		memcpy(tx_buf+offset, usr_pkt->user_req.data_buf, usr_pkt->user_req.data_len);
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 		spi_stub_driver_process_incoming_cmd(&tx_buf[5], rx_buf, payload_len);
@@ -2035,7 +2040,7 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 	int ret,rc;
 	int err_code = 0;
 
-	if (!filp || !buf || !len | !filp->private_data) {
+	if (!filp || !buf || !len || !filp->private_data) {
 		pr_err("%s: Null pointer\n", __func__);
 		return -EINVAL;
 	}
@@ -2157,7 +2162,6 @@ static ssize_t btspi_read(struct file *filp, char __user *buf, size_t count, lof
 {
 	struct btspi_user *usr;
 	struct btspi_priv *spi_drv;
-	struct spi_client_request cp;
 	int ret, use;
 #ifdef CONFIG_SLEEP
 	int status;
@@ -2176,10 +2180,7 @@ static ssize_t btspi_read(struct file *filp, char __user *buf, size_t count, lof
 		pr_err("%s: controller is not initialized\n",__func__);
 		return -EINVAL;
 	}
-	if (copy_from_user(&cp, buf, sizeof(struct spi_client_request)) != 0) {
-		BTSPI_ERR(spi_drv,"%s: copy from user failed\n",__func__);
-		return -EFAULT;
-	}
+
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 	if (!atomic_read(&usr->rx_avail))
 		queue_work(spi_drv->bh_work_wq, &spi_drv->bh_work);
@@ -2230,8 +2231,6 @@ static ssize_t btspi_read(struct file *filp, char __user *buf, size_t count, lof
 		usr->rdata = NULL;
 	}
 	ret = (ret < 0) ? ret : use;
-
-	//pr_err("%s: req data %zu give data %d lefout data %zu", __func__, count, use, usr->rdata_len);
 
 	if (usr->fifo_full == true) {
 #ifdef CONFIG_SLEEP
@@ -2415,6 +2414,14 @@ static long btspi_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 				(spi_drv->is_btspi_log_disabled == true ? "enabled":"disabled"));
 			break;	
 		} 
+		case BTSPI_SET_CLK_FREQ:{
+			spi_drv->spi_max_freq = (u32)arg * 1000000;
+			pr_info("%s: set_spi_clk_cmd_ with arg %ld spi_max_freq %u\n", __func__, arg, spi_drv->spi_max_freq);
+			break;
+		}
+		default:
+			pr_err("%s: Unknown IOCTL cmd (%x)\n", __func__, cmd);
+			break;
 	}
 	return ret;
 }
@@ -2556,6 +2563,7 @@ static int btspi_probe(struct spi_device *spi)
 {
 	struct btspi_priv *spi_drv;
 	int ret = 0;
+	struct sched_param param = { .sched_priority = 80 };
 	struct device_node *node;
 	struct device *dev = &spi->dev;
 
@@ -2593,6 +2601,8 @@ static int btspi_probe(struct spi_device *spi)
 		ret = PTR_ERR(spi_drv->kwriter);
 		goto probe_err;
 	}
+	sched_setscheduler(spi_drv->kwriter->task, SCHED_FIFO, &param);
+
 
 	spi_drv->kreader = kthread_create_worker(0, "kthread_btspi_reader");
 	if (IS_ERR(spi_drv->kreader)) {
@@ -2600,6 +2610,7 @@ static int btspi_probe(struct spi_device *spi)
 		ret = PTR_ERR(spi_drv->kreader);
 		goto kreader_err;
 	}
+	sched_setscheduler(spi_drv->kreader->task, SCHED_FIFO, &param);
 
 	spi_drv->bh_work_wq = alloc_workqueue("%s", WQ_UNBOUND|WQ_HIGHPRI, 1, dev_name(dev));
 	if (!spi_drv->bh_work_wq) {
