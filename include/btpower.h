@@ -150,6 +150,11 @@ enum {
 	PWR_CLIENT_KILLED,
 };
 
+enum BtTransportType{
+       BT_TRANSPORT_UART = 0,
+       BT_TRANSPORT_SPI,
+};
+
 static inline char *ConvertRetentionModeToString(int state)
 {
 	switch (state) {
@@ -403,6 +408,7 @@ struct platform_pwr_data {
 	struct sk_buff_head rxq;
 	struct mutex pwr_mtx;
 	bool is_fmd_mode_enable;
+	int transport_type_;
 	struct nvmem_cell *nvmem_cell_fmd_set;
 	struct nvmem_cell *nvmem_cell_fmd_chg_pon;
 	struct nvmem_cell *nvmem_cell_fmd_cnt2_stop;
@@ -434,6 +440,7 @@ int bt_aop_pdc_reconfig(struct platform_pwr_data *pdata);
 #define BT_CMD_FMD_OPERATION        0xbfb2
 #define BT_CMD_XMEM_ENABLED         0xbfb3
 #define BT_CMD_GET_PWR_STATE        0xbfb4
+#define BT_GET_TRANSPORT_TYPE       0xbfb6
 #define BT_STORE_SSR_DUMPS          0xbfd0
 
 static void *kernel_dump_data = 0;
