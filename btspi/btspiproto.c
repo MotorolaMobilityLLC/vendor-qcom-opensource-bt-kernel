@@ -1897,6 +1897,9 @@ static int btspi_controller_init(struct btspi_priv *spi_drv)
 	spi_stub_driver_reg_cb(notification_to_schedule_wq);
 #else
 	enable_irq(spi_drv->irq);
+	if (gpio_get_value(spi_drv->gpio)) {
+		pr_err("%s: irq gpio is high which should not suppose to be high", __func__);
+	}
 	ret = btspi_wakeup_client(spi_drv, NUM_OF_TRIALS_DURING_OPEN);
 
 	if (ret < 0 && gpio_get_value(spi_drv->gpio)) {
@@ -2331,10 +2334,12 @@ static int btspi_release(struct inode *inode, struct file *filp)
 	if (spi_drv->usr_cnt == 0) {
 		disable_irq(spi_drv->irq);
 #ifdef CONFIG_SLEEP
-		ret = btspi_clear_clen(spi_drv);
-		if(ret < 0) {
-			BTSPI_ERR(spi_drv,"%s: spi xfer to clear clen failed\n",__func__);
-			return ret;
+		if (spi_drv->spi_protocol_ver != SPI_PROTOCOL_V2) {
+			ret = btspi_clear_clen(spi_drv);
+			if(ret < 0) {
+				BTSPI_ERR(spi_drv,"%s: spi xfer to clear clen failed\n",__func__);
+				return ret;
+			}
 		}
 		// Wait for 100 msec before sending reset cmd byte.
 		msleep(100);
