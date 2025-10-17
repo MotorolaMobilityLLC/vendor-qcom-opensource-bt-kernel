@@ -5,7 +5,8 @@ targets = [
     "sun",
     "vienna",
     "parrot",
-    "chora"
+    "chora",
+    "art",
 ]
 
 la_variants = [
@@ -33,6 +34,7 @@ vm_target_bases = [
     "sun",
     "canoe",
     "chora",
+    "art",
 ]
 
 vm_targets = ["{}-{}".format(t, vt) for t in vm_target_bases for vt in vm_types]

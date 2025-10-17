@@ -40,6 +40,7 @@ def define_sun():
             "CONFIG_BTFM_SWR",
             "CONFIG_SPI_CNSS_PROTO",
              "CONFIG_THQSPI_PROTO",
+             "CONFIG_SWR_DLKM_AVAILABLE",
         ]
     )
 
@@ -97,6 +98,7 @@ def define_canoe():
              "CONFIG_FMD_ENABLE",
              "CONFIG_SPI_CNSS_PROTO",
              "CONFIG_THQSPI_PROTO",
+             "CONFIG_SWR_DLKM_AVAILABLE",
         ]
     )
 
@@ -122,5 +124,23 @@ def define_chora():
              "CONFIG_FMD_ENABLE",
              "CONFIG_SPI_CNSS_PROTO",
              "CONFIG_THQSPI_PROTO",
+             "CONFIG_SWR_DLKM_AVAILABLE",
         ]
     )
+
+def define_art():
+    define_bt_modules(
+        target = "art",
+        modules = [
+            "btpower",
+            "radio-i2c-rtc6226-qca",
+            "spi_cnss_proto",
+	        "btspiproto",
+         ],
+         config_options = [
+             "CONFIG_MSM_BT_POWER",
+             "CONFIG_I2C_RTC6226_QCA",
+             "CONFIG_SPI_CNSS_PROTO",
+	     "CONFIG_BT_SPI_PROTOCOL",
+        ]
+   )
