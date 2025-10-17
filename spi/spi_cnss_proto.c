@@ -223,6 +223,9 @@ static void spi_cnss_parse_and_enqueue(struct spi_cnss_priv *spi_drv,
 		ret++;
 		if (is_peri_cmd(cp.proto_ind)) {
 			cp.end_point = rx_buf[index+1];
+			if (cp.end_point != UWB) {
+				cp.end_point = UWB;
+			}
 			ret++;
 		} else {
 			cp.end_point = get_usr(cp.proto_ind);
@@ -1184,8 +1187,9 @@ loop_back:
 				usr = get_usr(rx_buf[index]);
 			}
 			if (usr < 0 ||  usr >= MAX_DEV || !spi_drv->user[usr].is_active) {
-				SPI_CNSS_ERR(spi_drv,"%s: Invalid or inactive user:%d. ignore the message\n", __func__, usr);
-				return -EINVAL;
+				SPI_CNSS_ERR(spi_drv,"%s: Invalid or inactive user:%d. change host id to uwb\n", __func__, usr);
+				usr = UWB;
+//				return -EINVAL;
 			}
 			SPI_CNSS_INFO(spi_drv,"%s: data valid, usr = %d\n", __func__, usr);
 			if (spi_drv->user[usr].fifo_full) {
