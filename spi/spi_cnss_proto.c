@@ -1360,6 +1360,7 @@ static void spi_cnss_free_allocated_memory(struct spi_cnss_priv *spi_drv)
 	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.clen_notifier_two);
 }
 
+#if 0
 static int spi_cnss_reallocate_memory(struct spi_cnss_priv *spi_drv)
 {
 	int ret = 0;
@@ -1421,79 +1422,25 @@ err:
 	}
 	return ret;
 }
-static int spi_cnss_allocate_memory(struct spi_cnss_priv *spi_drv)
+#endif
+static int spi_cnss_allocate_init_memory(struct spi_cnss_priv *spi_drv)
 {
 	int ret = 0;
 	SPI_CNSS_DBG(spi_drv, "%s\n",__func__);
-	spi_drv->mem_mngr.tx_payload = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
-	if (!spi_drv->mem_mngr.tx_payload) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrortx_payload failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
-	}
-	spi_drv->mem_mngr.rx_payload = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
-	if (!spi_drv->mem_mngr.rx_payload) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
-	}
-
-	spi_drv->mem_mngr.notifier_one = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
-	if (!spi_drv->mem_mngr.notifier_one) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornotifier_one failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
-
-	}
-
-	spi_drv->mem_mngr.notifier_two = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
-	if (!spi_drv->mem_mngr.notifier_two) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornotifier_two failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
-
-	}
 
 	spi_drv->mem_mngr.nop_cmd_buf = spi_cnss_kzalloc(spi_drv, NOP_CMD_LEN);
 	if (!spi_drv->mem_mngr.nop_cmd_buf) {;
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornop_cmd_buf failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
-
 	}
 
-	spi_drv->mem_mngr.single_byte_cmd_buf = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
-	if (!spi_drv->mem_mngr.single_byte_cmd_buf) {
-		SPI_CNSS_DBG(spi_drv, "%s:single_byte_cmd_buf failed\n",__func__);
+	spi_drv->mem_mngr.rx_payload = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+	if (!spi_drv->mem_mngr.rx_payload) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
-
 	}
-
-	spi_drv->mem_mngr.rx_cmd_buf = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
-	if (!spi_drv->mem_mngr.rx_cmd_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
-
-	}
-
-	spi_drv->mem_mngr.len_tx_buf = spi_cnss_kzalloc(spi_drv,(FREAD_TX_SIZE + (2* FREAD_RX_SIZE)));
-	if (!spi_drv->mem_mngr.len_tx_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorlen_tx_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
-
-	}
-
-	spi_drv->mem_mngr.len_rx_buf = spi_cnss_kzalloc(spi_drv, (FREAD_TX_SIZE + (2* FREAD_RX_SIZE)));
-	if (!spi_drv->mem_mngr.len_rx_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorlen_rx_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
-
-	}
-
 	spi_drv->mem_mngr.register_tx_buf = spi_cnss_kzalloc(spi_drv, REG_TX_SIZE);
 	if (!spi_drv->mem_mngr.register_tx_buf) {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_tx_buf failed\n",__func__);
@@ -1506,20 +1453,127 @@ static int spi_cnss_allocate_memory(struct spi_cnss_priv *spi_drv)
 		ret = -ENOMEM;
 		goto err;
 	}
-	spi_drv->mem_mngr.clen_notifier_one = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
-	if (!spi_drv->mem_mngr.clen_notifier_one) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorclen_notifier_one failed\n",__func__);
+	spi_drv->mem_mngr.rx_cmd_buf = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+	if (!spi_drv->mem_mngr.rx_cmd_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+err:
+	if (ret < 0) {
+		spi_cnss_free_allocated_memory(spi_drv);
+	}
+	return ret;
+}
+
+static int spi_cnss_allocate_memory(struct spi_cnss_priv *spi_drv)
+{
+	int ret = 0;
+	int alloc_size = 0;
+	SPI_CNSS_DBG(spi_drv, "%s\n",__func__);
+
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.rx_cmd_buf);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.rx_payload);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.len_tx_buf);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.len_rx_buf);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.notifier_one);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.notifier_two);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.clen_notifier_one);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.clen_notifier_two);
+
+	alloc_size = spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1?
+		(FREAD_TX_SIZE):(3*HLEN_MEM_SIZE);
+
+	spi_drv->mem_mngr.tx_payload = spi_cnss_kzalloc(spi_drv, spi_drv->client.HBUF_SIZE + alloc_size);
+	if (!spi_drv->mem_mngr.tx_payload) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrortx_payload failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+	spi_drv->mem_mngr.rx_payload = spi_cnss_kzalloc(spi_drv, spi_drv->client.CBUF_SIZE + FREAD_TX_SIZE);
+	if (!spi_drv->mem_mngr.rx_payload) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
+		spi_drv->mem_mngr.notifier_one = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
+		if (!spi_drv->mem_mngr.notifier_one) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornotifier_one failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
+
+		spi_drv->mem_mngr.notifier_two = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
+		if (!spi_drv->mem_mngr.notifier_two) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornotifier_two failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
+		spi_drv->mem_mngr.clen_notifier_one = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
+		if (!spi_drv->mem_mngr.clen_notifier_one) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorclen_notifier_one failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
+		spi_drv->mem_mngr.clen_notifier_two = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
+		if (!spi_drv->mem_mngr.clen_notifier_two) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorclen_notifer_two failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
+	}
+	/*spi_drv->mem_mngr.nop_cmd_buf = spi_cnss_kzalloc(spi_drv, NOP_CMD_LEN);
+	if (!spi_drv->mem_mngr.nop_cmd_buf) {;
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornop_cmd_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+
+	}*/
+	alloc_size = spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1?
+		NOTIFIER_WRITE_SIZE:SINGLE_BUFFER_SIZE_V2;
+	spi_drv->mem_mngr.single_byte_cmd_buf = spi_cnss_kzalloc(spi_drv, alloc_size);
+	if (!spi_drv->mem_mngr.single_byte_cmd_buf) {
+		SPI_CNSS_DBG(spi_drv, "%s:single_byte_cmd_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	spi_drv->mem_mngr.rx_cmd_buf = spi_cnss_kzalloc(spi_drv, spi_drv->client.CBUF_SIZE + FREAD_TX_SIZE);
+	if (!spi_drv->mem_mngr.rx_cmd_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+	alloc_size = spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1?2:4;
+	spi_drv->mem_mngr.len_tx_buf = spi_cnss_kzalloc(spi_drv,(FREAD_TX_SIZE + (alloc_size * FREAD_RX_SIZE)));
+	if (!spi_drv->mem_mngr.len_tx_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorlen_tx_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	spi_drv->mem_mngr.len_rx_buf = spi_cnss_kzalloc(spi_drv, (FREAD_TX_SIZE + (alloc_size * FREAD_RX_SIZE)));
+	if (!spi_drv->mem_mngr.len_rx_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorlen_rx_buf failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
 
 	}
-	spi_drv->mem_mngr.clen_notifier_two = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
-	if (!spi_drv->mem_mngr.clen_notifier_two) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorclen_notifer_two failed\n",__func__);
+
+	/*spi_drv->mem_mngr.register_tx_buf = spi_cnss_kzalloc(spi_drv, REG_TX_SIZE);
+	if (!spi_drv->mem_mngr.register_tx_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_tx_buf failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
-
 	}
+	spi_drv->mem_mngr.register_rx_buf = spi_cnss_kzalloc(spi_drv, REG_RX_SIZE);
+	if (!spi_drv->mem_mngr.register_rx_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_rx_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}*/
 err:
 	if (ret < 0) {
 		spi_cnss_free_allocated_memory(spi_drv);
@@ -1594,8 +1648,8 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 		}
 		txbuf = spi_drv->mem_mngr.rx_cmd_buf;
 		rxbuf = spi_drv->mem_mngr.rx_payload;
-		memset(txbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
-		memset(rxbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+		//memset(txbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+		//memset(rxbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
 		cmd |= SPI_FREAD_OPCODE;
 		memcpy(txbuf, &cmd, sizeof(u8));
 		addr |= SPI_CONTEXT_INFO_BASE;
@@ -1639,7 +1693,8 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 				spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.CBUF_LEN_ADDR + 4;
 				spi_drv->client.HBUF_BASE_ADDR =  spi_drv->client.HBUF_LEN_ADDR + 4;
 				spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.buffer_pointer + 0x80;
-				spi_cnss_reallocate_memory(spi_drv);
+				//spi_cnss_reallocate_memory(spi_drv);
+				spi_cnss_allocate_memory(spi_drv);
 			} else {
 				index += 4;
 				spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
@@ -1650,6 +1705,7 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 				spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.buffer_pointer + sizeof(u32);
 				spi_drv->client.HBUF_BASE_ADDR = spi_drv->client.HBUF_LEN_ADDR + sizeof(u32);
 				spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.HBUF_BASE_ADDR + spi_drv->client.HBUF_SIZE;
+				spi_cnss_allocate_memory(spi_drv);
 			}
 			SPI_CNSS_DBG(spi_drv,"%s: HBUF_SIZE = %x, CBUF_SIZE = %x\n", __func__, spi_drv->client.HBUF_SIZE, spi_drv->client.CBUF_SIZE);
 			SPI_CNSS_DBG(spi_drv,"%s: buffer_pointer = %x, CBUF_LEN_ADDR = %x, HBUF_LEN_ADDR = %x\n",
@@ -2105,7 +2161,7 @@ static int spi_cnss_open(struct inode *inode, struct file *filp)
 	if (!spi_drv->ipc_log_enable) {
 		spi_drv->ipc_log_enable = true;
 	}
-	ret = spi_cnss_allocate_memory(spi_drv);
+	ret = spi_cnss_allocate_init_memory(spi_drv);
 	if (ret < 0) {
 		goto end;
 	}
