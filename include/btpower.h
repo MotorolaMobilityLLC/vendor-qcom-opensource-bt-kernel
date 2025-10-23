@@ -12,6 +12,7 @@
 #include <linux/soc/qcom/qcom_aoss.h>
 #include <linux/workqueue.h>
 #include <linux/skbuff.h>
+#include <linux/vmalloc.h>
 
 /*
  * voltage regulator information required for configuring the
@@ -649,6 +650,11 @@ struct btpower_state_machine {
 	enum grant_states grant_pending;
 };
 
+struct bt_dump_info{
+	unsigned long size;
+	char *data;
+};
+
 #define BTPWR_MAX_REQ         BT_MAX_PWR_STATE 
 /*
  * Platform data for the bluetooth power driver.
@@ -740,6 +746,12 @@ int bt_aop_pdc_reconfig(struct platform_pwr_data *pdata);
 #define BT_CMD_FMD_OPERATION        0xbfb2
 #define BT_CMD_XMEM_ENABLED         0xbfb3
 #define BT_CMD_GET_PWR_STATE        0xbfb4
+#define BT_STORE_SSR_DUMPS          0xbfd0
+
+static void *kernel_dump_data = 0;
+#define BTPOWER_COPY_CHUNK_SIZE (64 * 1024)  /* 64KB chunks */
+#define KERNEL_DUMP_MAGIC 0x4B444D50 // "KDMP" in ASCII
+
 
 #ifdef CONFIG_MSM_BT_OOBS
 #define BT_CMD_OBS_VOTE_CLOCK		0xbfd1
