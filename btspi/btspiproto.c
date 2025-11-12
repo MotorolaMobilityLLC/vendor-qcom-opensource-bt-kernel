@@ -755,7 +755,7 @@ static int btspi_send_byte_cmd(struct btspi_priv *spi_drv, int cmd)
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 	if (!spi_drv->sleep_enabled && (cmd == SLEEP_CMD_BYTE)) {
 		BTSPI_DBG(spi_drv,"%s: sleep disabled by app",__func__);
-		return -1;
+		return -2;
 	}
 #endif
 	if (spi_drv->mem_mngr.single_byte_cmd_buf == NULL) {
@@ -2347,7 +2347,9 @@ static int btspi_release(struct inode *inode, struct file *filp)
 		BTSPI_DBG(spi_drv, "%s:Sending RESET_CMD_BYTE\n",__func__);
 		ret = btspi_send_byte_cmd(spi_drv, RESET_CMD_BYTE);
 		if (ret < 0) {
-			BTSPI_ERR(spi_drv,"%s: failed to send reset indication cmd\n",__func__);
+			if (ret != -2) {
+				BTSPI_ERR(spi_drv,"%s: failed to send sleep cmd\n",__func__);
+			}
 			spi_drv->client_state = AWAKE;
 		}
 		// Wait for 100 msec after sending reset cmd byte.
@@ -2726,7 +2728,9 @@ static int btspi_runtime_suspend(struct device *dev)
 		BTSPI_ERR(spi_drv,"%s: putting client to sleep\n",__func__);
 		ret = btspi_send_byte_cmd(spi_drv, SLEEP_CMD_BYTE);
 		if (ret < 0) {
-			BTSPI_ERR(spi_drv,"%s: failed to send sleep cmd\n",__func__);
+			if (ret != -2) {
+				BTSPI_ERR(spi_drv,"%s: failed to send sleep cmd\n",__func__);
+			}
 			spi_drv->client_state = AWAKE;
 		}
 	} else if ((spi_drv->client_state == ASLEEP) || (spi_drv->client_state == RESET)) {
@@ -2747,6 +2751,7 @@ static int btspi_runtime_resume(struct device *dev)
 	struct spi_device *spi = to_spi_device(dev);
 	struct btspi_priv *spi_drv = spi_get_drvdata(spi);
 
+	btspi_trace_log(dev, "runtime resume flush");
 	pr_err("%s\n", __func__);
 	if (spi_drv == NULL) {
 		pr_err("%s: spi_drv is null\n",__func__);
@@ -2764,7 +2769,9 @@ static int btspi_runtime_resume(struct device *dev)
 	if (spi_drv->client_state != ASLEEP) {
 		BTSPI_DBG(spi_drv, "%s: wakeup client success\n",__func__);
 		return 0;
-	} else {
+	} else if (spi_drv->sleep_enabled == false) {
+	   return 0; 
+	} else  {
 		BTSPI_ERR(spi_drv, "%s:BtSpiError Failed to wakeup client\n",__func__);
 		return -1;
 	}
