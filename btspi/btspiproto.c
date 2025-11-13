@@ -1643,7 +1643,11 @@ static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq)
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 void btspi_sleep_timeout_handler(struct timer_list *t)
 {
-	struct btspi_priv *spi_drv = from_timer(spi_drv, t, client_sleep_timer);
+#if (KERNEL_VERSION(6, 16, 0) > LINUX_VERSION_CODE)
+        struct btspi_priv *spi_drv = from_timer(spi_drv, t, client_sleep_timer);
+#else
+        struct btspi_priv *spi_drv = container_of(t, struct btspi_priv, client_sleep_timer);
+#endif
 	BTSPI_DBG(spi_drv, "%s\n",__func__);
 	if (spi_drv->context_read_pending || spi_drv->read_pending || gpio_get_value(spi_drv->gpio) ||
 		spi_drv->client_state == ASLEEP || spi_drv->write_pending || 
