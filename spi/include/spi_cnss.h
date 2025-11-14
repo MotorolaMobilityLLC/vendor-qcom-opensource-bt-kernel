@@ -9,11 +9,29 @@
 #include <linux/types.h>
 #include "asm-generic/errno-base.h"
 
+#define KERNEL_DUMP_MAGIC 0x4B444D50  // "KDMP" in ASCII
+#define KERNEL_DUMP_VERSION 1
+#define MAX_DUMP_FILENAME_LEN 256
 
 #define SPI_SOFT_RESET_BIT  BIT(0)
 #define SPI_SLEEP_CMD_BIT  BIT(1)
 #define SPI_CNSS_IPC_LOG_BIT  BIT(2)
 #define SPI_PROTOCOL_SWITCH_CMD_BIT BIT(3)
+
+struct kernel_dump_header {
+	u32 magic;           // Magic number to identify the dump format
+	u8 version;          // Version of the dump format
+	u8 num_files;        // Number of dump files included
+	u16 reserved;        // Reserved for future use
+	u64 total_dump_size; // Total size of all dump data (excluding header and metadata)
+};
+struct kernel_dump_file_entry {
+	char file_name[MAX_DUMP_FILENAME_LEN]; // Name of the dump file (256 bytes)
+	u64 file_offset;                        // Offset from start of data section (8 bytes)
+	u64 file_size;                          // Size of the file data (8 bytes)
+	u8 status;                              // Status byte (1 byte + 7 bytes padding)
+	u8 reserved[7];                         // Padding to align structure
+};
 /*
 * Protocol Indicator
 */
