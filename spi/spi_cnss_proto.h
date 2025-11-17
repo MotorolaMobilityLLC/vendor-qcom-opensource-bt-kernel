@@ -57,7 +57,7 @@
 #define CONTEXT_BUF_SIZE          512
 #define WRITE_SIZE                (CMD_SIZE + ADDR_BYTES + PROTO_BYTE)
 #define NOTIFIER_WRITE_SIZE       9
-#define FREAD_TX_SIZE             (5 + DUMMY_CYCLE)//1 byte opcode + 4 byte addr + 4 byte dummy cycles
+#define FREAD_TX_SIZE             (5 + DUMMY_CYCLE)//1 byte opcode + 4 byte addr + 5 byte dummy cycles
 #define FREAD_RX_SIZE             4
 #define FWRITE_SIZE               FREAD_RX_SIZE
 //#define SLEEP_CMD_SIZE          6
@@ -73,6 +73,10 @@
 #define CMD_BYTE_OFFSET           5
 #define REG_TX_SIZE               16
 #define REG_RX_SIZE               16
+#define HLEN_MEM_SIZE             4
+#define SKIP_BYTES                4
+#define PROTOCOL_SWITCH_CMD_BYTE  0xF1
+#define SINGLE_BUFFER_SIZE_V2        13 //1byte opcode + 4 byte addr + 4byte HLEN + 4 byte payload
 //static u8 *client_irq_buf;
 
 /*static u8 *host_irq_buf;
@@ -258,6 +262,8 @@ struct spi_cnss_priv {
 	struct spi_device *spi;
 	struct spi_message spi_msg1;
 	struct spi_transfer spi_xfer1;
+	struct spi_message spi_tx_msg1;
+	struct spi_transfer spi_tx_xfer1;
 	struct spi_cnss_chrdev chrdev;
 	struct spi_cnss_user user[MAX_DEV];
 	struct list_head tx_list;
@@ -307,5 +313,6 @@ struct spi_cnss_priv {
 	bool sleep_enabled;
 	volatile bool ipc_log_enable;
 	atomic_t write_err_code;
+	int protocol_version;
 };
 #endif //__LINUX_SPI_CNSS_PROTO_H

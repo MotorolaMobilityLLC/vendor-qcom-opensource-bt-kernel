@@ -30,12 +30,17 @@
 #include "spi-cnss-trace.h"
 
 #define WRITE_RETRY 2
-#define DATA_BYTES_PER_LINE 64
+#define DATA_BYTES_PER_LINE 32
 #define SANITY_CHECK_ITERATION 5
 #define BT_MINOR_DEV_NUM 0
 #define UWB_MINOR_DEV_NUM 1
+#define SPI_PROTOCOL_VERSION_V2 0x02
+#define SPI_PROTOCOL_VERSION_V1 0x01
 u32 slave_config = 0x05000000;
 int user_id = 0xFFFF;
+bool protocol_switch_request = false;
+bool notify_proto_switch_pending = false;
+struct spi_cnss_user *switch_usr;
 
 
 #define CONFIG_SLEEP
@@ -157,6 +162,34 @@ void spi_cnss_notify_data_avail(struct spi_cnss_user *usr)
 	wake_up(&usr->readq);
 }
 
+static void spi_cnss_delete_packet(struct spi_cnss_priv *spi_drv, u8* buf, struct spi_cnss_user *usr)
+{
+	int status;
+	SPI_CNSS_DBG(spi_drv, "%s",__func__);
+	spi_cnss_kfree(spi_drv,(void **)&buf);
+
+	SPI_CNSS_DBG(spi_drv, "%s: fifo size = %d\n",__func__, kfifo_len(&usr->user_fifo));
+
+	if (usr->fifo_full == true) {
+#ifdef CONFIG_SLEEP
+		status = pm_runtime_get_sync(spi_drv->dev);
+		if (status < 0) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Err pm get sync, with err = %d\n",__func__,status);
+			pm_runtime_put_noidle(spi_drv->dev);
+			pm_runtime_set_suspended(spi_drv->dev);
+			//return status;
+		}
+#endif
+		SPI_CNSS_DBG(spi_drv, "%s: read pending\n",__func__);
+		usr->read_pending = false;
+		kthread_queue_work(spi_drv->kreader, &spi_drv->read_msg);
+#ifdef CONFIG_SLEEP
+		pm_runtime_mark_last_busy(spi_drv->dev);
+		pm_runtime_put_autosuspend(spi_drv->dev);
+#endif
+	}
+
+}
 /**
  * spi_cnss_parse_and_enqueue: parse and queue data to FIFO
  * @spi_drv: pointer to main spi_cnss struct
@@ -182,10 +215,11 @@ static void spi_cnss_parse_and_enqueue(struct spi_cnss_priv *spi_drv, u8 *rx_buf
 	} else {
 		cp.end_point = get_usr(cp.proto_ind);
 	}
-
+	if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
 	cp.flow_id = (index+ret);//repurposed for offset.
 	cp.data_len = (data_len - ret);
 	cp.data_buf = spi_cnss_kzalloc(spi_drv, data_len+index);
+	memset(cp.data_buf, 0, data_len+index);
 	if (cp.data_buf) {
 		memcpy((u8*)cp.data_buf, rx_buf, data_len+index);
 	} else {
@@ -193,6 +227,18 @@ static void spi_cnss_parse_and_enqueue(struct spi_cnss_priv *spi_drv, u8 *rx_buf
 		spi_drv->ipc_log_enable = false;
 		return;
 	}
+} else {
+	cp.flow_id = ret;
+	cp.data_len = (data_len - ret);
+	cp.data_buf = spi_cnss_kzalloc(spi_drv, data_len);
+	memset(cp.data_buf, 0, data_len);
+	if (cp.data_buf) {
+		memcpy((u8*)cp.data_buf, rx_buf+index, data_len);
+	} else {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError failed to alloc memory\n",__func__);
+		return;
+	}
+}
 	usr = &spi_drv->user[cp.end_point];
 	ret = kfifo_put(&usr->user_fifo, cp);
 	if (ret == 0/*kfifo_len(&usr.user_fifo) == MAX_CLIENT_PKTS*/) {
@@ -230,13 +276,14 @@ static int spi_cnss_multi_transfer(struct spi_cnss_priv *spi_drv, struct spi_tra
  * @spi_drv: pointer to main spi_cnss struct
  * return: zero if spi_sync_transfer is success
  */
-static int spi_cnss_single_transfer(struct spi_cnss_priv *spi_drv)
+static int spi_cnss_single_transfer(struct spi_cnss_priv *spi_drv, struct spi_message *msg)
 {
 	int ret = 0;
 	SPI_CNSS_DBG(spi_drv, "%s\n",__func__);
 	mutex_lock(&spi_drv->xfer_lock);
 	SPI_CNSS_DBG(spi_drv, "%s acquire lock\n",__func__);
-	ret = spi_sync(spi_drv->spi, &spi_drv->spi_msg1);
+	//ret = spi_sync(spi_drv->spi, &spi_drv->spi_msg1);
+	ret = spi_sync(spi_drv->spi, msg);
 	mutex_unlock(&spi_drv->xfer_lock);
 	SPI_CNSS_DBG(spi_drv, "%s: exit\n",__func__);
 	return ret;
@@ -255,13 +302,29 @@ static int spi_cnss_single_transfer(struct spi_cnss_priv *spi_drv)
 void spi_cnss_prepare_data_log(struct spi_cnss_priv *spi_drv, char *prefix,
 										char *str, int total, int offset, int size)
 {
-	char buf[DATA_BYTES_PER_LINE * 5];
-	char data[DATA_BYTES_PER_LINE * 5];
+	char buf[DATA_BYTES_PER_LINE * 16];
+	char data[DATA_BYTES_PER_LINE * 16];
 	int len = min(size, DATA_BYTES_PER_LINE);
-
-	hex_dump_to_buffer(str, len, DATA_BYTES_PER_LINE, 1, buf, sizeof(buf), false);
-	scnprintf(data, sizeof(data), "%s[%d-%d of %d]: %s", prefix, offset + 1,
-				offset + len, total, buf);
+	int offset_ = offset;
+	int i = 0;
+	int size_ = size;
+	/*if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V2) {
+		for(i = 0; i + DATA_BYTES_PER_LINE < size; i += DATA_BYTES_PER_LINE) {
+			len = min(size, DATA_BYTES_PER_LINE);
+			hex_dump_to_buffer(str + i, len, DATA_BYTES_PER_LINE, 1, buf, sizeof(buf), false);
+			scnprintf(data, sizeof(data), "%s[%d-%d of %d]: %s", prefix, offset_ + 1,
+						offset_ + len, total, buf);
+			offset_ += DATA_BYTES_PER_LINE;
+			SPI_CNSS_DBG(spi_drv, "%s: %s\n", __func__, data);
+		}
+	}*/
+	memset(buf, 0, sizeof(buf));
+	memset(data, 0, sizeof(data));
+	size_ -= i;
+	len = min(size_, DATA_BYTES_PER_LINE);
+	hex_dump_to_buffer(str + i, len, DATA_BYTES_PER_LINE, 1, buf, sizeof(buf), false);
+	scnprintf(data, sizeof(data), "%s[%d-%d of %d]: %s", prefix, offset_ + 1,
+				offset_ + len, total, buf);
 	SPI_CNSS_DBG(spi_drv, "%s: %s\n", __func__, data);
 }
 
@@ -362,7 +425,8 @@ static int spi_cnss_soft_reset(struct spi_cnss_priv *spi_drv)
 	xfer->tx_buf = &soft_reset_buf;
 	xfer->len = IRQ_WRITE_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
-	ret = spi_cnss_single_transfer(spi_drv);
+	//ret = spi_cnss_single_transfer(spi_drv);
+	ret = spi_cnss_single_transfer(spi_drv, &spi_drv->spi_msg1);
 	if (ret < 0) {
 		SPI_CNSS_ERR(spi_drv,"%s: write failed =  %d\n",__func__, ret);
 		spi_drv->ipc_log_enable = false;
@@ -442,7 +506,45 @@ static int prepare_notifiers(struct spi_cnss_priv *spi_drv,
 	memcpy(txbuf1 + offset,&val, 4);
 	return 0;
 }
-
+static int spi_cnss_build_transfer_v2(struct spi_cnss_priv *spi_drv,
+			u8* tx_buf, u8* rx_buf, int payload_len, int len, bool update_hlen) {
+	struct spi_transfer *xfer;
+	u8 ret;
+	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
+	mutex_lock(&spi_drv->sleep_lock);
+	SPI_CNSS_DBG(spi_drv,"%s: len = %d, payload = %d\n",__func__, len, payload_len);
+	xfer = &spi_drv->spi_tx_xfer1;
+	spi_cnss_reinit_xfer(xfer, 1);
+	xfer->tx_buf = tx_buf;
+	xfer->rx_buf = rx_buf;
+	xfer->len = len;
+	xfer->speed_hz = spi_drv->spi_max_freq;
+	spi_drv->client.HBUF_LEN = update_hlen?payload_len:0;
+#ifdef CONFIG_AGGRESSIVE_SLEEP
+	if (spi_drv->client_state == ASLEEP && update_hlen && (!gpio_get_value(spi_drv->gpio))) {
+		mod_timer(&spi_drv->client_sleep_timer, jiffies + msecs_to_jiffies(CLIENT_WAKE_TIME_OUT));
+		spi_cnss_wakeup_sequence(spi_drv);
+		if (spi_drv->client_state == AWAKE) {
+			SPI_CNSS_DBG(spi_drv, "%s:reset mod timer to 100msec\n",__func__);
+			mod_timer(&spi_drv->client_sleep_timer, jiffies + msecs_to_jiffies(SPI_CLIENT_SLEEP_TIME_MS));
+		}
+		SPI_CNSS_DBG(spi_drv, "%s: After wakeup sequence client state = %d\n",__func__, spi_drv->client_state);
+		if (spi_drv->client_state == CLIENT_WAKEUP)
+			spi_cnss_nop_cmd(spi_drv);
+	} else if (update_hlen &&
+		(spi_drv->client_state != AWAKE || gpio_get_value(spi_drv->gpio) || spi_drv->context_read_pending)) {
+		spi_cnss_nop_cmd(spi_drv);
+		SPI_CNSS_DBG(spi_drv, "%s: After nop client state = %d\n",__func__, spi_drv->client_state);
+	}
+#endif
+	//ret = spi_cnss_single_transfer(spi_drv);
+	ret = spi_cnss_single_transfer(spi_drv, &spi_drv->spi_tx_msg1);
+	if (ret < 0) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError SPI transaction failed\n",__func__);
+	}
+	mutex_unlock(&spi_drv->sleep_lock);
+	return ret;
+}
 /**
  * spi_cnss_build_transfer: build spi tx msg
  * @spi_drv: pointer to main spi_cnss struct
@@ -530,8 +632,8 @@ static int spi_cnss_prepare_xfer(struct spi_cnss_priv *spi_drv,
 	u8 *rx_buf = NULL;
 	u8 cmnd;
 	int alloc_size = 0;
-	int offset = 0, ret, payload_len;//, len = 0;
-	u32 addr;
+	int offset = 0, ret;//, payload_len;//, len = 0;
+	u32 addr, payload_len;
 	if (spi_drv->mem_mngr.tx_payload == NULL) {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError buffer is null\n",__func__);
 		spi_drv->ipc_log_enable = false;
@@ -547,32 +649,64 @@ static int spi_cnss_prepare_xfer(struct spi_cnss_priv *spi_drv,
 			alloc_size++;
 			peri = true;
 		}
-		payload_len = alloc_size;
+		if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
+			payload_len = alloc_size;
+		}
 		alloc_size += ((alloc_size % DATA_WORD_LEN)?
 					DATA_WORD_LEN - (alloc_size % DATA_WORD_LEN) : 0);
+		if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V2) {
+			payload_len = alloc_size/DATA_WORD_LEN; //payload is word
+		}
 		alloc_size += ADDR_BYTES + CMD_SIZE;
+		if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V2) {
+			alloc_size += HLEN_MEM_SIZE;
+		}
+		alloc_size += ((alloc_size % DATA_WORD_LEN)?
+					DATA_WORD_LEN - (alloc_size % DATA_WORD_LEN) : 0);
 		tx_buf = spi_drv->mem_mngr.tx_payload;
-		memset(tx_buf, 0, spi_drv->client.HBUF_SIZE);
+		if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
+			memset(tx_buf, 0, spi_drv->client.HBUF_SIZE);
+		} else {
+			//HBUF_SIZE + 4 byte hlen, 4 byte addr, 1 byte opcode + byte alignment
+			memset(tx_buf, 0, alloc_size + 2*HLEN_MEM_SIZE);
+		}
 		cmnd = SPI_WRITE_OPCODE;
-
 		memcpy(tx_buf + offset, &cmnd, sizeof(cmnd));
 		offset += sizeof(cmnd);
-		addr = cpu_to_be32(spi_drv->client.HBUF_BASE_ADDR);
-		memcpy(tx_buf+sizeof(cmnd), &addr, ADDR_BYTES);
-		offset += ADDR_BYTES;
-		memcpy(tx_buf+offset, &proto_ind, PROTO_BYTE);
-		offset += PROTO_BYTE;
-		if (peri) {
-			memcpy(tx_buf+offset, &usr_pkt->user_req.end_point, PROTO_BYTE);
+		if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
+			addr = cpu_to_be32(spi_drv->client.HBUF_BASE_ADDR);
+			memcpy(tx_buf+sizeof(cmnd), &addr, ADDR_BYTES);
+			offset += ADDR_BYTES;
+			memcpy(tx_buf+offset, &proto_ind, PROTO_BYTE);
 			offset += PROTO_BYTE;
+			if (peri) {
+				memcpy(tx_buf+offset, &usr_pkt->user_req.end_point, PROTO_BYTE);
+				offset += PROTO_BYTE;
+			}
+			memcpy(tx_buf+offset, usr_pkt->user_req.data_buf, usr_pkt->user_req.data_len);
+		} else {
+			addr = cpu_to_be32(spi_drv->client.HBUF_LEN_ADDR);
+			memcpy(tx_buf+sizeof(cmnd), &addr, ADDR_BYTES);
+			offset += ADDR_BYTES;
+			memcpy(tx_buf+offset, &payload_len, sizeof(u32));
+			offset += HLEN_MEM_SIZE;
+			memcpy(tx_buf+offset, &proto_ind, PROTO_BYTE);
+			offset += PROTO_BYTE;
+			if (peri) {
+				memcpy(tx_buf+offset, &usr_pkt->user_req.end_point, PROTO_BYTE);
+				offset += PROTO_BYTE;
+			}
+			memcpy(tx_buf+offset, usr_pkt->user_req.data_buf, usr_pkt->user_req.data_len);
 		}
-
-		memcpy(tx_buf+offset, usr_pkt->user_req.data_buf, usr_pkt->user_req.data_len);
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 		spi_stub_driver_process_incoming_cmd(&tx_buf[5], rx_buf, payload_len);
 		ret = 0;
 #else
-		ret = spi_cnss_build_transfer(spi_drv, tx_buf, rx_buf, payload_len, alloc_size, true);
+		if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
+			ret = spi_cnss_build_transfer(spi_drv, tx_buf, rx_buf, payload_len, alloc_size, true);
+		} else {
+			ret = spi_cnss_build_transfer_v2(spi_drv, tx_buf, rx_buf, payload_len, alloc_size, true);
+		}
 #endif
 		return ret;
 	}
@@ -649,11 +783,42 @@ static void spi_cnss_process_aggressive_sleep(struct spi_cnss_priv *spi_drv)
  * return: zero on success, non-zero otherwise
  */
 #ifdef CONFIG_SLEEP
+static int spi_cnss_send_byte_cmd_v2(struct spi_cnss_priv *spi_drv, int cmd)
+{
+	u32 addr;
+	u8 *txbuf, len, offset;
+
+	SPI_CNSS_DBG(spi_drv,"%s",__func__);
+	if (spi_drv->client_state == ASLEEP) {
+		return 1;
+	}
+	if (spi_drv->mem_mngr.single_byte_cmd_buf == NULL) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError buffer is null\n",__func__);
+		return -ENOMEM;
+	}
+	memset(spi_drv->mem_mngr.single_byte_cmd_buf, 0, SINGLE_BUFFER_SIZE_V2);
+	offset = 0;
+	len = 1;
+	txbuf = spi_drv->mem_mngr.single_byte_cmd_buf;
+	txbuf[offset++] = SPI_WRITE_OPCODE;
+	addr = cpu_to_be32(spi_drv->client.HBUF_LEN_ADDR);
+	memcpy(&txbuf[offset], &addr, ADDR_BYTES);
+	offset += ADDR_BYTES;
+	memcpy(&txbuf[offset], &len, 1);
+	offset += HLEN_MEM_SIZE;
+	txbuf[offset] = cmd;
+	if (cmd == SLEEP_CMD_BYTE) {
+		spi_drv->client_state = ASLEEP;
+	}
+	return spi_cnss_build_transfer_v2(spi_drv, txbuf, NULL, 1, SINGLE_BUFFER_SIZE_V2, cmd != SLEEP_CMD_BYTE);
+
+}
 static int spi_cnss_send_byte_cmd(struct spi_cnss_priv *spi_drv, int cmd)
 {
 	u32 addr;
 	u8 *txbuf;
 	int ret;
+	bool update_len = true;
 	SPI_CNSS_DBG(spi_drv,"%s",__func__);
 	if (spi_drv->client_state == ASLEEP) {
 		return 1;
@@ -669,15 +834,20 @@ static int spi_cnss_send_byte_cmd(struct spi_cnss_priv *spi_drv, int cmd)
 		spi_drv->ipc_log_enable = false;
 		return -ENOMEM;
 	}
-	txbuf = spi_drv->mem_mngr.single_byte_cmd_buf;
-	txbuf[0] = SPI_WRITE_OPCODE;
-	addr = cpu_to_be32(spi_drv->client.HBUF_BASE_ADDR);
-	memcpy(&txbuf[1], &addr, ADDR_BYTES);
-	txbuf[CMD_BYTE_OFFSET] = cmd;
-	if (cmd == SLEEP_CMD_BYTE) {
-		spi_drv->client_state = ASLEEP;
+	if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V2) {
+		ret = spi_cnss_send_byte_cmd_v2(spi_drv, cmd);
+	} else {
+		txbuf = spi_drv->mem_mngr.single_byte_cmd_buf;
+		txbuf[0] = SPI_WRITE_OPCODE;
+		addr = cpu_to_be32(spi_drv->client.HBUF_BASE_ADDR);
+		memcpy(&txbuf[1], &addr, ADDR_BYTES);
+		txbuf[CMD_BYTE_OFFSET] = cmd;
+		if (cmd == SLEEP_CMD_BYTE) {
+			spi_drv->client_state = ASLEEP;
+		}
+		if (cmd == SLEEP_CMD_BYTE || cmd == PROTOCOL_SWITCH_CMD_BYTE) update_len = false;
+		ret = spi_cnss_build_transfer(spi_drv, txbuf, NULL, 1, IRQ_WRITE_SIZE, update_len);
 	}
-	ret = spi_cnss_build_transfer(spi_drv, txbuf, NULL, 1, IRQ_WRITE_SIZE, false);
 	return ret;
 }
 #endif
@@ -695,6 +865,7 @@ static int spi_cnss_read_len(struct spi_cnss_priv *spi_drv)
 	u32 addr;
 	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
 	u8 *clen_rx_buf, *clen_tx_buf;
+	u32 clen, hlen;
 
 	if (spi_drv->mem_mngr.len_tx_buf == NULL ||
 		spi_drv->mem_mngr.len_rx_buf == NULL) {
@@ -716,7 +887,8 @@ static int spi_cnss_read_len(struct spi_cnss_priv *spi_drv)
 	memcpy(&clen_tx_buf[1], &addr, ADDR_BYTES);
 	xfer->len = FREAD_TX_SIZE + (2* FREAD_RX_SIZE);
 	xfer->speed_hz = spi_drv->spi_max_freq;
-	ret = spi_cnss_single_transfer(spi_drv);
+	//ret = spi_cnss_single_transfer(spi_drv);
+	ret = spi_cnss_single_transfer(spi_drv, &spi_drv->spi_msg1);
 	SPI_CNSS_DBG(spi_drv,"%s: spi xfer returned\n",__func__);
 	if (ret < 0) {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError spi xfer failed to read hlen\n",__func__);
@@ -724,25 +896,87 @@ static int spi_cnss_read_len(struct spi_cnss_priv *spi_drv)
 		goto err;
 	}
 	index = FREAD_TX_SIZE;
-	spi_drv->client.CBUF_LEN = ((clen_rx_buf[index + 3]) << 24 |
-								(clen_rx_buf[index + 2]) << 16 |
-								(clen_rx_buf[index + 1]) << 8 |
-								clen_rx_buf[index]);
-	spi_drv->client.HBUF_LEN = ((clen_rx_buf[index + 7]) << 24 |
-								(clen_rx_buf[index + 6]) << 16 |
-								(clen_rx_buf[index + 5]) << 8 |
-								clen_rx_buf[index+4]);
-	SPI_CNSS_DBG(spi_drv,"%s: CLEN = %d, HLEN = %d\n",__func__, spi_drv->client.CBUF_LEN, spi_drv->client.HBUF_LEN);
-	if ((spi_drv->client.CBUF_LEN > CONTEXT_BUF_SIZE) ||
-		(spi_drv->client.HBUF_LEN > CONTEXT_BUF_SIZE)) {
-		SPI_CNSS_ERR(spi_drv,"%s: Incorrect clen or hlen from controller \n",__func__);
-		spi_drv->ipc_log_enable = false;
-		ret = -EINVAL;
+	clen = ((clen_rx_buf[index + 3]) << 24 |
+					(clen_rx_buf[index + 2]) << 16 |
+					(clen_rx_buf[index + 1]) << 8 |
+					clen_rx_buf[index]);
+	hlen = ((clen_rx_buf[index + 7]) << 24 |
+					(clen_rx_buf[index + 6]) << 16 |
+					(clen_rx_buf[index + 5]) << 8 |
+					clen_rx_buf[index+4]);
+	SPI_CNSS_DBG(spi_drv,"%s: CLEN = %d, HLEN = %d\n",__func__, clen, hlen);
+	if (clen > spi_drv->client.CBUF_SIZE ||
+		hlen > spi_drv->client.HBUF_SIZE) {
+		SPI_CNSS_ERR(spi_drv,"%s: Incorrect clen/hlen from controller \n",__func__);
+		return -EINVAL;
 	}
+	spi_drv->client.CBUF_LEN = clen;
+	spi_drv->client.HBUF_LEN = hlen;
 err:
 	return ret;
 }
+static int spi_cnss_read_v2_crf(struct spi_cnss_priv *spi_drv)
+{
+	struct spi_transfer *xfer;
+	u8 ret, index, len_index;
+	u32 addr, clen, hlen;
+	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
+	u8 *clen_rx_buf, *clen_tx_buf;
+	if (spi_drv->mem_mngr.len_tx_buf == NULL ||
+		spi_drv->mem_mngr.len_rx_buf == NULL) {
+		ret = -ENOMEM;
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError buffer is null\n",__func__);
+		goto err;
+	}
+	memset(spi_drv->mem_mngr.len_tx_buf, 0, FREAD_TX_SIZE + (4* FREAD_RX_SIZE));
+	memset(spi_drv->mem_mngr.len_rx_buf, 0, FREAD_TX_SIZE + (4* FREAD_RX_SIZE));
+	clen_rx_buf = spi_drv->mem_mngr.len_rx_buf;
+	clen_tx_buf =  spi_drv->mem_mngr.len_tx_buf;
+	xfer = &spi_drv->spi_xfer1;
+	spi_cnss_reinit_xfer(xfer, 1);
+	xfer->tx_buf = clen_tx_buf;
+	xfer->rx_buf = clen_rx_buf;
+	clen_tx_buf[0] = SPI_FREAD_OPCODE;
+	addr = spi_drv->client.buffer_pointer;
+	addr = cpu_to_be32(addr);
+	memcpy(&clen_tx_buf[1], &addr, ADDR_BYTES);
+	xfer->len = (FREAD_TX_SIZE + (4* FREAD_RX_SIZE));
+	xfer->speed_hz = spi_drv->spi_max_freq;
+	//ret = spi_cnss_single_transfer(spi_drv);
+	ret = spi_cnss_single_transfer(spi_drv, &spi_drv->spi_msg1);
+	SPI_CNSS_DBG(spi_drv,"%s: spi xfer returned\n",__func__);
+	if (ret < 0) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError spi xfer failed to read hlen\n",__func__);
+		goto err;
+	}
+	index = FREAD_TX_SIZE + 4; //ignore 4 bytes of HCINT
 
+	if (clen_rx_buf[index] && 0x01 == 1) {
+		SPI_CNSS_DBG(spi_drv,"%s: interrupt to read client data\n",__func__);
+	}
+	len_index = FREAD_TX_SIZE + 2*SKIP_BYTES; //ignore 4 bytes of HCINT and 4 bytes of CHINT
+	clen = ((clen_rx_buf[len_index + 3]) << 24 |
+					(clen_rx_buf[len_index + 2]) << 16 |
+					(clen_rx_buf[len_index + 1]) << 8 |
+					clen_rx_buf[len_index]);
+	if (clen_rx_buf[index] && 0x10 == 1) {
+		SPI_CNSS_DBG(spi_drv,"%s: Ack for hbuf empty\n",__func__);
+	}
+	len_index = FREAD_TX_SIZE + 3*SKIP_BYTES; //ignore 4 bytes of HCINT, 4 bytes of CHINT and 4 bytes of CLEN
+	hlen = ((clen_rx_buf[len_index + 3]) << 24 |
+					(clen_rx_buf[len_index + 2]) << 16 |
+					(clen_rx_buf[len_index + 1]) << 8 |
+					clen_rx_buf[len_index]);
+	if (clen > spi_drv->client.CBUF_SIZE || hlen > spi_drv->client.HBUF_SIZE) {
+		SPI_CNSS_ERR(spi_drv,"%s: SpiCnssError invalid clen/hlen\n",__func__);
+		return -EINVAL;
+	}
+	spi_drv->client.CBUF_LEN = clen;
+	spi_drv->client.HBUF_LEN = hlen;
+	SPI_CNSS_DBG(spi_drv,"%s: CLEN = %d, HLEN = %d\n",__func__, spi_drv->client.CBUF_LEN, spi_drv->client.HBUF_LEN);
+err:
+	return ret;
+}
 /**
  * spi_cnss_clear_irq: clear client to host irq
  * @spi_drv: pointer to main spi_cnss struct
@@ -777,7 +1011,8 @@ static int spi_cnss_clear_irq(struct spi_cnss_priv *spi_drv)
 	xfer->len = IRQ_WRITE_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
 
-	ret = spi_cnss_single_transfer(spi_drv);
+	//ret = spi_cnss_single_transfer(spi_drv);
+	ret = spi_cnss_single_transfer(spi_drv, &spi_drv->spi_msg1);
 	SPI_CNSS_DBG(spi_drv,"%s spi xfer returned\n",__func__);
 	if (ret < 0) {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError spi xfer failed to clear clen\n",__func__);
@@ -797,13 +1032,14 @@ static int spi_cnss_clear_irq(struct spi_cnss_priv *spi_drv)
 int spi_cnss_wakeup_client(struct spi_cnss_priv *spi_drv, int retry)
 {
 	int i, ret = 0;
+	int sanity_checker = retry/2;
 	SPI_CNSS_INFO(spi_drv, "%s\n",__func__);
 	if (spi_drv->client_init && spi_drv->client_state != ASLEEP) {
 		SPI_CNSS_ERR(spi_drv,"%s: client is not asleep, bailing\n",__func__);
 		return -EIO;
 	}
 	spi_drv->client_state = AWAKE_PENDING;
-	for (i = 0; i < retry; i++) {
+	for (i = 1; i <= retry; i++) {
 	//Write NOP and wait for interrupt
 		SPI_CNSS_DBG(spi_drv, "%s: writing NOP cmd: try = %d",__func__, i);
 		reinit_completion(&spi_drv->wake_wait);
@@ -821,8 +1057,8 @@ int spi_cnss_wakeup_client(struct spi_cnss_priv *spi_drv, int retry)
 			ret = spi_cnss_nop_cmd(spi_drv);
 			break;
 		}
-		if (!spi_drv->client_init && ((i + 1) % SANITY_CHECK_ITERATION == 0) &&
-			spi_drv->client_state != AWAKE) {
+		if ((i % sanity_checker == 0) && spi_drv->client_state != AWAKE) {
+			SPI_CNSS_DBG(spi_drv, "%s: No ack for NOP, reading sanity reg\n",__func__);
 			ret = spi_cnss_register_xfer(spi_drv, SPI_SLAVE_SANITY_REG, SPI_REGISTER_READ);
 			if (ret == 0) {
 				spi_drv->client_state = AWAKE;
@@ -855,9 +1091,8 @@ static int __spi_cnss_read_msg(struct spi_cnss_priv *spi_drv)
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 	u8 length = 0;
 #endif
-	if (spi_drv == NULL) {
-		SPI_CNSS_ERR(spi_drv,"%s: spi_drv is null or released\n",__func__);
-		spi_drv->ipc_log_enable = false;
+	if (!spi_drv) {
+		pr_err("%s: spi_drv is null or released\n",__func__);
 		return -EINVAL;
 	}
 	read = spi_drv->usr_cnt;
@@ -882,26 +1117,39 @@ static int __spi_cnss_read_msg(struct spi_cnss_priv *spi_drv)
 			return -ENOMEM;
 		}
 		rx_buf = spi_drv->mem_mngr.rx_payload;
-		memset(rx_buf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
 		tx_buf = spi_drv->mem_mngr.rx_cmd_buf;
-		memset(tx_buf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
-		memcpy(tx_buf, &cmd, sizeof(cmd));
-		addr = cpu_to_be32(spi_drv->client.CBUF_BASE_ADDR);
-		memcpy(tx_buf+sizeof(cmd), &addr, ADDR_BYTES);
+		if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
+			memset(rx_buf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+			memset(tx_buf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+			memcpy(tx_buf, &cmd, sizeof(cmd));
+			addr = cpu_to_be32(spi_drv->client.CBUF_BASE_ADDR);
+			memcpy(tx_buf+sizeof(cmd), &addr, ADDR_BYTES);
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
-		length = spi_stub_driver_read(tx_buf, rx_buf);
-		SPI_CNSS_INFO(spi_drv,"%s: read complete; length = %d\n", __func__, length);
-		goto loop_back;
+			length = spi_stub_driver_read(tx_buf, rx_buf);
+			SPI_CNSS_INFO(spi_drv,"%s: read complete; length = %d\n", __func__, length);
+			goto loop_back;
 #endif
-
-		xfer = &spi_drv->spi_xfer1;
-		spi_cnss_reinit_xfer(xfer, 1);
-		xfer->tx_buf = tx_buf;
-		xfer->rx_buf = rx_buf;
-		xfer->speed_hz = spi_drv->spi_max_freq;
-		xfer->len = FREAD_TX_SIZE + spi_drv->client.CBUF_LEN;
-		//ret = spi_sync(spi_drv->spi, &spi_drv->spi_msg1);
-		ret = spi_cnss_single_transfer(spi_drv);
+			xfer = &spi_drv->spi_xfer1;
+			spi_cnss_reinit_xfer(xfer, 1);
+			xfer->tx_buf = tx_buf;
+			xfer->rx_buf = rx_buf;
+			xfer->speed_hz = spi_drv->spi_max_freq;
+			xfer->len = FREAD_TX_SIZE + spi_drv->client.CBUF_LEN;
+		} else {
+			memset(rx_buf, 0, spi_drv->client.CBUF_SIZE + FREAD_TX_SIZE);
+			memset(tx_buf, 0 , spi_drv->client.CBUF_SIZE + FREAD_TX_SIZE);
+			memcpy(tx_buf, &cmd, sizeof(cmd));
+			addr = cpu_to_be32(spi_drv->client.CBUF_BASE_ADDR);
+			memcpy(tx_buf+sizeof(cmd), &addr, ADDR_BYTES);
+			xfer = &spi_drv->spi_xfer1;
+			spi_cnss_reinit_xfer(xfer, 1);
+			xfer->tx_buf = tx_buf;
+			xfer->rx_buf = rx_buf;
+			xfer->speed_hz = spi_drv->spi_max_freq;
+			xfer->len = FREAD_TX_SIZE + (spi_drv->client.CBUF_LEN * DATA_WORD_LEN);
+		}
+		//ret = spi_cnss_single_transfer(spi_drv);
+		ret = spi_cnss_single_transfer(spi_drv, &spi_drv->spi_msg1);
 		if (ret < 0) {
 			SPI_CNSS_ERR(spi_drv,"%s: spi transaction failed\n",__func__);
 		spi_drv->ipc_log_enable = false;
@@ -924,19 +1172,27 @@ loop_back:
 				return -EINVAL;
 			}
 			SPI_CNSS_INFO(spi_drv,"%s: data valid, usr = %d\n", __func__, usr);
-			if ((0 <= usr) && (usr < MAX_DEV) && spi_drv->user[usr].fifo_full) {
-				SPI_CNSS_INFO(spi_drv,"%s: host buffer full, dont clear CBUF LEN\n", __func__);
-				spi_drv->user[usr].read_pending = true;
+			if (spi_drv->user[usr].fifo_full) {
+				if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
+					SPI_CNSS_INFO(spi_drv,"%s: host buffer full, dont clear CBUF LEN\n", __func__);
+					spi_drv->user[usr].read_pending = true;
+				}
 			} else {
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 				spi_cnss_parse_and_enqueue(spi_drv, rx_buf, length);
 				spi_drv->client.CBUF_LEN = 0;
 #else
-				spi_cnss_parse_and_enqueue(spi_drv, rx_buf, spi_drv->client.CBUF_LEN);
-				ret = spi_cnss_clear_clen(spi_drv);
-				if(ret < 0) {
-					SPI_CNSS_ERR(spi_drv,"%s: spi xfer to clear clen failed\n",__func__);
+				//spi_cnss_parse_and_enqueue(spi_drv, rx_buf, spi_drv->client.CBUF_LEN);
+				if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
+					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, spi_drv->client.CBUF_LEN);
+					ret = spi_cnss_clear_clen(spi_drv);
+					if(ret < 0) {
+						SPI_CNSS_ERR(spi_drv,"%s: spi xfer to clear clen failed\n",__func__);
+					} else {
+						spi_drv->client.CBUF_LEN = 0;
+					}
 				} else {
+					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, (spi_drv->client.CBUF_LEN * DATA_WORD_LEN));
 					spi_drv->client.CBUF_LEN = 0;
 				}
 #endif
@@ -1064,9 +1320,13 @@ static void spi_cnss_send_msg(struct kthread_work *work)
 	struct spi_cnss_priv *spi_drv = container_of(work, struct spi_cnss_priv, send_msg);
 	int ret = 0;
 	struct spi_cnss_user *usr = NULL;
+	if (!spi_drv) {
+		pr_err("%s:SpiCnssError spi_drv is null\n",__func__);
+		return;
+	}
 	SPI_CNSS_DBG(spi_drv, "%s: Enter \n",__func__);
-	if (spi_drv == NULL || !spi_drv->client_init) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError spi_drv is null or released\n",__func__);
+	if (!spi_drv->client_init) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError spi_drv released\n",__func__);
 		spi_drv->ipc_log_enable = false;
 		return;
 	}
@@ -1078,7 +1338,8 @@ static void spi_cnss_send_msg(struct kthread_work *work)
 		atomic_set(&spi_drv->write_err_code, ret);
 		spi_drv->ipc_log_enable = false;
 	}
-	complete(&usr->sync_wait);
+	if (usr)
+		complete(&usr->sync_wait);
 	SPI_CNSS_DBG(spi_drv, "%s: Exit\n",__func__);
 }
 
@@ -1099,79 +1360,87 @@ static void spi_cnss_free_allocated_memory(struct spi_cnss_priv *spi_drv)
 	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.clen_notifier_two);
 }
 
-static int spi_cnss_allocate_memory(struct spi_cnss_priv *spi_drv)
+#if 0
+static int spi_cnss_reallocate_memory(struct spi_cnss_priv *spi_drv)
 {
 	int ret = 0;
-	SPI_CNSS_DBG(spi_drv, "%s\n",__func__);
-	spi_drv->mem_mngr.tx_payload = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE);
+	SPI_CNSS_ERR(spi_drv, "%s\n",__func__);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.tx_payload);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.rx_payload);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.notifier_one);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.notifier_two);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.single_byte_cmd_buf);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.rx_cmd_buf);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.len_rx_buf);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.len_tx_buf);
+
+	spi_drv->mem_mngr.tx_payload = spi_cnss_kzalloc(spi_drv,
+				spi_drv->client.HBUF_SIZE + 3*HLEN_MEM_SIZE);
+
 	if (!spi_drv->mem_mngr.tx_payload) {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrortx_payload failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
 	}
-	spi_drv->mem_mngr.rx_payload = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+
+	spi_drv->mem_mngr.rx_payload = spi_cnss_kzalloc(spi_drv, spi_drv->client.CBUF_SIZE + FREAD_TX_SIZE);
 	if (!spi_drv->mem_mngr.rx_payload) {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
 	}
-
-	spi_drv->mem_mngr.notifier_one = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
-	if (!spi_drv->mem_mngr.notifier_one) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornotifier_one failed\n",__func__);
+	spi_drv->mem_mngr.rx_cmd_buf = spi_cnss_kzalloc(spi_drv, spi_drv->client.CBUF_SIZE + FREAD_TX_SIZE);
+	if (!spi_drv->mem_mngr.rx_cmd_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
-
 	}
 
-	spi_drv->mem_mngr.notifier_two = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
-	if (!spi_drv->mem_mngr.notifier_two) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornotifier_two failed\n",__func__);
+	spi_drv->mem_mngr.single_byte_cmd_buf = spi_cnss_kzalloc(spi_drv, SINGLE_BUFFER_SIZE_V2);
+	if (!spi_drv->mem_mngr.single_byte_cmd_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorsingle_byte_cmd_buf failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
-
 	}
+
+	spi_drv->mem_mngr.len_rx_buf = spi_cnss_kzalloc(spi_drv, FREAD_TX_SIZE + 4*FREAD_RX_SIZE);
+	if (!spi_drv->mem_mngr.len_rx_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorlen_rx_byte failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	spi_drv->mem_mngr.len_tx_buf = spi_cnss_kzalloc(spi_drv, FREAD_TX_SIZE + 4*FREAD_RX_SIZE);
+	if (!spi_drv->mem_mngr.len_tx_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorlen_tx_byte failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+err:
+	if (ret < 0) {
+		spi_cnss_free_allocated_memory(spi_drv);
+	}
+	return ret;
+}
+#endif
+static int spi_cnss_allocate_init_memory(struct spi_cnss_priv *spi_drv)
+{
+	int ret = 0;
+	SPI_CNSS_DBG(spi_drv, "%s\n",__func__);
 
 	spi_drv->mem_mngr.nop_cmd_buf = spi_cnss_kzalloc(spi_drv, NOP_CMD_LEN);
 	if (!spi_drv->mem_mngr.nop_cmd_buf) {;
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornop_cmd_buf failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
-
 	}
 
-	spi_drv->mem_mngr.single_byte_cmd_buf = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
-	if (!spi_drv->mem_mngr.single_byte_cmd_buf) {
-		SPI_CNSS_DBG(spi_drv, "%s:single_byte_cmd_buf failed\n",__func__);
+	spi_drv->mem_mngr.rx_payload = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+	if (!spi_drv->mem_mngr.rx_payload) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
-
 	}
-
-	spi_drv->mem_mngr.rx_cmd_buf = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
-	if (!spi_drv->mem_mngr.rx_cmd_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
-
-	}
-
-	spi_drv->mem_mngr.len_tx_buf = spi_cnss_kzalloc(spi_drv,(FREAD_TX_SIZE + (2* FREAD_RX_SIZE)));
-	if (!spi_drv->mem_mngr.len_tx_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorlen_tx_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
-
-	}
-
-	spi_drv->mem_mngr.len_rx_buf = spi_cnss_kzalloc(spi_drv, (FREAD_TX_SIZE + (2* FREAD_RX_SIZE)));
-	if (!spi_drv->mem_mngr.len_rx_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorlen_rx_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
-
-	}
-
 	spi_drv->mem_mngr.register_tx_buf = spi_cnss_kzalloc(spi_drv, REG_TX_SIZE);
 	if (!spi_drv->mem_mngr.register_tx_buf) {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_tx_buf failed\n",__func__);
@@ -1184,20 +1453,127 @@ static int spi_cnss_allocate_memory(struct spi_cnss_priv *spi_drv)
 		ret = -ENOMEM;
 		goto err;
 	}
-	spi_drv->mem_mngr.clen_notifier_one = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
-	if (!spi_drv->mem_mngr.clen_notifier_one) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorclen_notifier_one failed\n",__func__);
+	spi_drv->mem_mngr.rx_cmd_buf = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+	if (!spi_drv->mem_mngr.rx_cmd_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+err:
+	if (ret < 0) {
+		spi_cnss_free_allocated_memory(spi_drv);
+	}
+	return ret;
+}
+
+static int spi_cnss_allocate_memory(struct spi_cnss_priv *spi_drv)
+{
+	int ret = 0;
+	int alloc_size = 0;
+	SPI_CNSS_DBG(spi_drv, "%s\n",__func__);
+
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.rx_cmd_buf);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.rx_payload);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.len_tx_buf);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.len_rx_buf);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.notifier_one);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.notifier_two);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.clen_notifier_one);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.clen_notifier_two);
+
+	alloc_size = spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1?
+		(FREAD_TX_SIZE):(3*HLEN_MEM_SIZE);
+
+	spi_drv->mem_mngr.tx_payload = spi_cnss_kzalloc(spi_drv, spi_drv->client.HBUF_SIZE + alloc_size);
+	if (!spi_drv->mem_mngr.tx_payload) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrortx_payload failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+	spi_drv->mem_mngr.rx_payload = spi_cnss_kzalloc(spi_drv, spi_drv->client.CBUF_SIZE + FREAD_TX_SIZE);
+	if (!spi_drv->mem_mngr.rx_payload) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
+		spi_drv->mem_mngr.notifier_one = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
+		if (!spi_drv->mem_mngr.notifier_one) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornotifier_one failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
+
+		spi_drv->mem_mngr.notifier_two = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
+		if (!spi_drv->mem_mngr.notifier_two) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornotifier_two failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
+		spi_drv->mem_mngr.clen_notifier_one = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
+		if (!spi_drv->mem_mngr.clen_notifier_one) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorclen_notifier_one failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
+		spi_drv->mem_mngr.clen_notifier_two = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
+		if (!spi_drv->mem_mngr.clen_notifier_two) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorclen_notifer_two failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
+	}
+	/*spi_drv->mem_mngr.nop_cmd_buf = spi_cnss_kzalloc(spi_drv, NOP_CMD_LEN);
+	if (!spi_drv->mem_mngr.nop_cmd_buf) {;
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornop_cmd_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+
+	}*/
+	alloc_size = spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1?
+		NOTIFIER_WRITE_SIZE:SINGLE_BUFFER_SIZE_V2;
+	spi_drv->mem_mngr.single_byte_cmd_buf = spi_cnss_kzalloc(spi_drv, alloc_size);
+	if (!spi_drv->mem_mngr.single_byte_cmd_buf) {
+		SPI_CNSS_DBG(spi_drv, "%s:single_byte_cmd_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	spi_drv->mem_mngr.rx_cmd_buf = spi_cnss_kzalloc(spi_drv, spi_drv->client.CBUF_SIZE + FREAD_TX_SIZE);
+	if (!spi_drv->mem_mngr.rx_cmd_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+	alloc_size = spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1?2:4;
+	spi_drv->mem_mngr.len_tx_buf = spi_cnss_kzalloc(spi_drv,(FREAD_TX_SIZE + (alloc_size * FREAD_RX_SIZE)));
+	if (!spi_drv->mem_mngr.len_tx_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorlen_tx_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	spi_drv->mem_mngr.len_rx_buf = spi_cnss_kzalloc(spi_drv, (FREAD_TX_SIZE + (alloc_size * FREAD_RX_SIZE)));
+	if (!spi_drv->mem_mngr.len_rx_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorlen_rx_buf failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
 
 	}
-	spi_drv->mem_mngr.clen_notifier_two = spi_cnss_kzalloc(spi_drv, NOTIFIER_WRITE_SIZE);
-	if (!spi_drv->mem_mngr.clen_notifier_two) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorclen_notifer_two failed\n",__func__);
+
+	/*spi_drv->mem_mngr.register_tx_buf = spi_cnss_kzalloc(spi_drv, REG_TX_SIZE);
+	if (!spi_drv->mem_mngr.register_tx_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_tx_buf failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
-
 	}
+	spi_drv->mem_mngr.register_rx_buf = spi_cnss_kzalloc(spi_drv, REG_RX_SIZE);
+	if (!spi_drv->mem_mngr.register_rx_buf) {
+		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_rx_buf failed\n",__func__);
+		ret = -ENOMEM;
+		goto err;
+	}*/
 err:
 	if (ret < 0) {
 		spi_cnss_free_allocated_memory(spi_drv);
@@ -1220,34 +1596,50 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 	struct spi_transfer *xfer;
 #endif
 	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
-	if (is_irq) {
+	if (is_irq && !protocol_switch_request) {
 		mutex_lock(&spi_drv->read_lock);
 		if (spi_drv->client_state == CLIENT_WAKEUP ||
 			spi_drv->client_state == ASLEEP) {
 			spi_drv->client_state = AWAKE;
 			spi_cnss_nop_cmd(spi_drv);
 		}
-		spi_cnss_clear_irq(spi_drv);
-		ret = spi_cnss_read_len(spi_drv);
-		if ((ret >= 0) && spi_drv->state_transition &&
-			gpio_get_value(spi_drv->gpio)) {
-			SPI_CNSS_ERR(spi_drv,"%s: IRQ failed to clear after wakeup, retrying",__func__);
-			spi_cnss_clear_irq(spi_drv);//if Peri waking up from sleep misses first clear irq
+		if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V2) {
+			ret = spi_cnss_read_v2_crf(spi_drv);
+		} else {
+			spi_cnss_clear_irq(spi_drv);
+			SPI_CNSS_INFO(spi_drv, "%s: irq enabled\n",__func__);
 			ret = spi_cnss_read_len(spi_drv);
 			if (ret < 0) {
-				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError read len failed\n",__func__);
+				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError read len retry failed\n",__func__);
 				spi_drv->ipc_log_enable = false;
+				mutex_unlock(&spi_drv->read_lock);
 				return ret;
 			}
-			spi_drv->state_transition = false;
+
+			if ((ret >= 0) && spi_drv->state_transition &&
+				gpio_get_value(spi_drv->gpio)) {
+				SPI_CNSS_ERR(spi_drv,"%s: IRQ failed to clear after wakeup, retrying",__func__);
+				spi_cnss_clear_irq(spi_drv);//if Peri waking up from sleep misses first clear irq
+				ret = spi_cnss_read_len(spi_drv);
+				if (ret < 0) {
+					SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError read len failed\n",__func__);
+					spi_drv->ipc_log_enable = false;
+					return ret;
+				}
+				spi_drv->state_transition = false;
+			}
 		}
-		//spi_cnss_read_clen(spi_drv);
-		//spi_cnss_read_hlen(spi_drv);
 		mutex_unlock(&spi_drv->read_lock);
 	} else {
 		u8 *txbuf,*rxbuf, cmd = 0;
 		u32 addr = 0;
 		u8 index =0;
+		if (is_irq && protocol_switch_request)  {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError protocol_switch_request\n",__func__);
+			protocol_switch_request = false;
+			notify_proto_switch_pending = true;
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError setting proto switch req to false = %d\n",__func__, protocol_switch_request);
+		}
 		if (spi_drv->mem_mngr.rx_cmd_buf == NULL ||
 			spi_drv->mem_mngr.rx_payload == NULL) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError buffer is null\n",__func__);
@@ -1256,8 +1648,8 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 		}
 		txbuf = spi_drv->mem_mngr.rx_cmd_buf;
 		rxbuf = spi_drv->mem_mngr.rx_payload;
-		memset(txbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
-		memset(rxbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+		//memset(txbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+		//memset(rxbuf, 0, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
 		cmd |= SPI_FREAD_OPCODE;
 		memcpy(txbuf, &cmd, sizeof(u8));
 		addr |= SPI_CONTEXT_INFO_BASE;
@@ -1272,7 +1664,8 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 		xfer->len = FREAD_TX_SIZE + CONTEXT_INFO_READ_SIZE;
 		xfer->speed_hz = spi_drv->spi_max_freq;
 		SPI_CNSS_DBG(spi_drv, "%s: calling single transfer\n",__func__);
-		ret = spi_cnss_single_transfer(spi_drv);
+		//ret = spi_cnss_single_transfer(spi_drv);
+		ret = spi_cnss_single_transfer(spi_drv, &spi_drv->spi_msg1);
 #endif
 		if (ret < 0) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError context info read failed\n",__func__);
@@ -1284,23 +1677,36 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 		SPI_CNSS_DBG(spi_drv, "%s: calling single transfer\n",__func__);
 		if (rxbuf != NULL) {
 			index = FREAD_TX_SIZE;
-			index++;//skip protocol version
-			spi_drv->client.buffer_pointer = 0;
+			spi_drv->protocol_version = rxbuf[index++];
+			//index++;//skip protocol version
+			//spi_drv->client.buffer_pointer = 0;
 			spi_drv->client.buffer_pointer = rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index];
 			index += 3;
 			spi_drv->client.HBUF_SIZE = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
 			index +=4;
 			spi_drv->client.CBUF_SIZE = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
-			index += 4;
-			spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
-			index += 4;
-			spi_drv->client.CHINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
+			SPI_CNSS_ERR(spi_drv, "%s: spi_protocol_version = %d\n",__func__, spi_drv->protocol_version);
+			if (spi_drv->protocol_version == 0x02) {
+				spi_drv->client.HCINT_BASE_ADDR = spi_drv->client.buffer_pointer;
+				spi_drv->client.CHINT_BASE_ADDR = spi_drv->client.HCINT_BASE_ADDR + 4;
+				spi_drv->client.CBUF_LEN_ADDR =  spi_drv->client.CHINT_BASE_ADDR + 4;
+				spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.CBUF_LEN_ADDR + 4;
+				spi_drv->client.HBUF_BASE_ADDR =  spi_drv->client.HBUF_LEN_ADDR + 4;
+				spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.buffer_pointer + 0x80;
+				//spi_cnss_reallocate_memory(spi_drv);
+				spi_cnss_allocate_memory(spi_drv);
+			} else {
+				index += 4;
+				spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
+				index += 4;
+				spi_drv->client.CHINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
 
-			spi_drv->client.CBUF_LEN_ADDR = spi_drv->client.buffer_pointer;
-			spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.buffer_pointer + sizeof(u32);
-			spi_drv->client.HBUF_BASE_ADDR = spi_drv->client.HBUF_LEN_ADDR + sizeof(u32);
-			spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.HBUF_BASE_ADDR + spi_drv->client.HBUF_SIZE;
-
+				spi_drv->client.CBUF_LEN_ADDR = spi_drv->client.buffer_pointer;
+				spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.buffer_pointer + sizeof(u32);
+				spi_drv->client.HBUF_BASE_ADDR = spi_drv->client.HBUF_LEN_ADDR + sizeof(u32);
+				spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.HBUF_BASE_ADDR + spi_drv->client.HBUF_SIZE;
+				spi_cnss_allocate_memory(spi_drv);
+			}
 			SPI_CNSS_DBG(spi_drv,"%s: HBUF_SIZE = %x, CBUF_SIZE = %x\n", __func__, spi_drv->client.HBUF_SIZE, spi_drv->client.CBUF_SIZE);
 			SPI_CNSS_DBG(spi_drv,"%s: buffer_pointer = %x, CBUF_LEN_ADDR = %x, HBUF_LEN_ADDR = %x\n",
 				__func__, spi_drv->client.buffer_pointer, spi_drv->client.CBUF_LEN_ADDR,spi_drv->client.HBUF_LEN_ADDR);
@@ -1308,7 +1714,14 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 				__func__, spi_drv->client.HCINT_BASE_ADDR, spi_drv->client.CHINT_BASE_ADDR,spi_drv->client.HBUF_BASE_ADDR, spi_drv->client.CBUF_BASE_ADDR);
 
 #ifndef CONFIG_SPI_LOOPBACK_ENABLED
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError calling context info read again\n",__func__);
 			ret = spi_cnss_read_context_info(spi_drv, true);
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError calling context info read again returned\n",__func__);
+			if (notify_proto_switch_pending) {
+				notify_proto_switch_pending = false;
+				complete(&spi_drv->sync_wait);
+				//spi_cnss_notify_data_avail(switch_usr)
+			}
 #endif
 			spi_drv->client_init = true;
 			ret = 0;
@@ -1544,7 +1957,8 @@ static int spi_cnss_register_xfer(struct spi_cnss_priv *spi_drv, u8 reg, u8 opco
 	}
 	xfer->len = REG_TX_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
-	ret = spi_cnss_single_transfer(spi_drv);
+	//ret = spi_cnss_single_transfer(spi_drv);
+	ret = spi_cnss_single_transfer(spi_drv, &spi_drv->spi_msg1);
 #endif
 	if (ret < 0) {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError reg rd/wr failed = %d\n",__func__, ret);
@@ -1595,7 +2009,8 @@ static int spi_cnss_switch_mode(struct spi_cnss_priv *spi_drv)
 	xfer->rx_buf = NULL;
 	xfer->len = 8;
 	xfer->speed_hz = spi_drv->spi_max_freq;
-	ret = spi_cnss_single_transfer(spi_drv);
+	//ret = spi_cnss_single_transfer(spi_drv);
+	ret = spi_cnss_single_transfer(spi_drv, &spi_drv->spi_msg1);
 	SPI_CNSS_ERR(spi_drv, "%s:Exit",__func__);
 	return ret;
 }
@@ -1746,7 +2161,7 @@ static int spi_cnss_open(struct inode *inode, struct file *filp)
 	if (!spi_drv->ipc_log_enable) {
 		spi_drv->ipc_log_enable = true;
 	}
-	ret = spi_cnss_allocate_memory(spi_drv);
+	ret = spi_cnss_allocate_init_memory(spi_drv);
 	if (ret < 0) {
 		goto end;
 	}
@@ -1849,6 +2264,37 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 	} else if (user_req->cmd == SRESET) {
 		ret = spi_cnss_soft_reset(spi_drv);
 		goto end;
+	} else if (user_req->cmd == PROTOCOL_SWITCH) {
+		unsigned long timeout = 0, xfer_timeout = 0;
+		if (spi_drv->protocol_version > SPI_PROTOCOL_VERSION_V1) {
+			SPI_CNSS_ERR(spi_drv, "%s: Higher protocol version is already enabled\n",__func__);
+			ret = len;
+			return ret;
+		}
+		switch_usr = usr;
+		protocol_switch_request = true;
+		reinit_completion(&spi_drv->sync_wait);
+
+#ifdef CONFIG_SLEEP
+				ret = pm_runtime_get_sync(spi_drv->dev);
+				if (ret < 0) {
+					SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Err pm get sync, with err = %d\n",__func__,ret);
+					pm_runtime_put_noidle(spi_drv->dev);
+					pm_runtime_set_suspended(spi_drv->dev);
+					return ret;
+				}
+#endif
+		ret = spi_cnss_send_byte_cmd(spi_drv, PROTOCOL_SWITCH_CMD_BYTE);
+		xfer_timeout = msecs_to_jiffies(500);
+		timeout = wait_for_completion_timeout(
+				&spi_drv->sync_wait, xfer_timeout);
+		if (timeout <= 0) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError err timeout for sync_wait\n",__func__);
+			return -ETIMEDOUT;
+		}
+		ret = len;
+		SPI_CNSS_ERR(spi_drv, "%s: protocol switch sync_wait completed, returning len = %d\n",__func__, ret);
+		goto end;
 	} else {
 		SPI_CNSS_ERR(spi_drv,"%s: command not handled\n",__func__);
 		return -EINVAL;
@@ -1894,7 +2340,7 @@ static ssize_t spi_cnss_read(struct file *filp, char __user *buf, size_t count, 
 	struct spi_cnss_user *usr;
 	struct spi_cnss_priv *spi_drv;
 	struct spi_client_request cp;
-	int ret,status;
+	int ret;//,status;
 	if (!filp || !filp->private_data) {
 		pr_err("%s Err Null pointer\n", __func__);
 		return -EINVAL;
@@ -1922,6 +2368,22 @@ static ssize_t spi_cnss_read(struct file *filp, char __user *buf, size_t count, 
 		spi_drv->ipc_log_enable = !(cp.reserved[0] & SPI_CNSS_IPC_LOG_BIT);
 	}
 
+	if (cp.cmd == PROTOCOL_VERSION_READ) {
+		SPI_CNSS_ERR(spi_drv,"%s: Read spi protocol version\n",__func__);
+		//atomic_dec(&usr->rx_avail);
+		cp.data_len = 1;
+		ret = copy_to_user(buf, &cp, sizeof(struct spi_client_request));
+		if (ret) {
+			SPI_CNSS_ERR(spi_drv,"%s: copy to user cp failed\n",__func__);
+			return -EAGAIN;
+		}
+		ret = copy_to_user(cp.data_buf, &spi_drv->protocol_version, 1);
+		if (ret) {
+			SPI_CNSS_ERR(spi_drv,"%s: copy to user proto version failed\n",__func__);
+			return -EAGAIN;
+		}
+		return (sizeof(struct spi_client_request) - ret);
+	}
 	ret = wait_event_interruptible(usr->readq, atomic_read(&usr->rx_avail));
 
 	if (ret < 0) {
@@ -1957,26 +2419,8 @@ static ssize_t spi_cnss_read(struct file *filp, char __user *buf, size_t count, 
 		}
 		spi_cnss_prepare_data_log(spi_drv, "spi read", (char *)&tmp_pkt.data_buf[tmp_pkt.flow_id],
 					cp.data_len, 0, cp.data_len);
-		spi_cnss_kfree(spi_drv, (void **)&tmp_pkt.data_buf);
-		SPI_CNSS_DBG(spi_drv, "%s: fifo size = %d\n",__func__, kfifo_len(&usr->user_fifo));
-		if (usr->fifo_full == true) {
-#ifdef CONFIG_SLEEP
-			status = pm_runtime_get_sync(spi_drv->dev);
-			if (status < 0) {
-				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Err pm get sync, with err = %d\n",__func__,status);
-				pm_runtime_put_noidle(spi_drv->dev);
-				pm_runtime_set_suspended(spi_drv->dev);
-				return status;
-			}
-#endif
-			SPI_CNSS_DBG(spi_drv, "%s: read pending\n",__func__);
-			usr->read_pending = false;
-			kthread_queue_work(spi_drv->kreader, &spi_drv->read_msg);
-#ifdef CONFIG_SLEEP
-			pm_runtime_mark_last_busy(spi_drv->dev);
-			pm_runtime_put_autosuspend(spi_drv->dev);
-#endif
-		}
+		//spi_cnss_kfree(spi_drv, (void **)&tmp_pkt.data_buf);
+		spi_cnss_delete_packet(spi_drv,tmp_pkt.data_buf, usr);
 		ret = (sizeof(struct spi_client_request) - ret);
 	} else {
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError No client packet avaiable, spurious read request",__func__);
@@ -2231,6 +2675,8 @@ static int spi_cnss_probe(struct spi_device *spi)
 	mutex_init(&spi_drv->sleep_lock);
 	spi_message_init(&spi_drv->spi_msg1);
 	spi_message_add_tail(&spi_drv->spi_xfer1, &spi_drv->spi_msg1);
+	spi_message_init(&spi_drv->spi_tx_msg1);
+	spi_message_add_tail(&spi_drv->spi_tx_xfer1, &spi_drv->spi_tx_msg1);
 
 	spi_drv->kwriter = kthread_create_worker(0, "kthread_spi_cnss_writer");
 	if (IS_ERR(spi_drv->kwriter)) {
@@ -2342,11 +2788,11 @@ static int spi_cnss_runtime_suspend(struct device *dev)
 	int ret = 0;
 	struct spi_device *spi = to_spi_device(dev);
 	struct spi_cnss_priv *spi_drv = spi_get_drvdata(spi);
-	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
-	if (spi_drv == NULL) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError spi_drv is null\n",__func__);
+	if (!spi_drv) {
+		pr_err("%s: spi_drv is null\n",__func__);
 		return 0;
 	}
+	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
 	if (spi_cnss_client_sleep(spi_drv)) {
 		SPI_CNSS_ERR(spi_drv,"%s: putting client to sleep\n",__func__);
 		ret = spi_cnss_send_byte_cmd(spi_drv, SLEEP_CMD_BYTE);
@@ -2372,11 +2818,11 @@ static int spi_cnss_runtime_resume(struct device *dev)
 	struct spi_device *spi = to_spi_device(dev);
 	struct spi_cnss_priv *spi_drv = spi_get_drvdata(spi);
 
-	pr_err("%s\n", __func__);
-	if (spi_drv == NULL) {
+	if (!spi_drv) {
 		pr_err("%s: spi_drv is null\n",__func__);
 		return 0;
 	}
+	SPI_CNSS_ERR(spi_drv, "%s \n", __func__);
 	if (spi_drv->usr_cnt == 0) {
 		pr_err("%s: no active clients\n",__func__);
 		return 0;
@@ -2407,7 +2853,7 @@ static int spi_cnss_suspend(struct device *dev)
 	struct spi_device *spi = to_spi_device(dev);
 	struct spi_cnss_priv *spi_drv = spi_get_drvdata(spi);
 
-	if (spi_drv == NULL) {
+	if (!spi_drv) {
 		pr_err("%s: spi_drv is null\n",__func__);
 		return 0;
 	}
@@ -2432,12 +2878,12 @@ static int spi_cnss_resume(struct device *dev)
 	struct spi_device *spi = to_spi_device(dev);
 	struct spi_cnss_priv *spi_drv = spi_get_drvdata(spi);
 
-	pr_err("%s\n", __func__);
 
-	if (spi_drv == NULL) {
+	if (!spi_drv) {
 		pr_err("%s: spi_drv is null\n",__func__);
 		return 0;
 	}
+	SPI_CNSS_ERR(spi_drv, "%s \n", __func__);
 	if (spi_drv->usr_cnt == 0) {
 		pr_err("%s: no active clients\n",__func__);
 		return 0;

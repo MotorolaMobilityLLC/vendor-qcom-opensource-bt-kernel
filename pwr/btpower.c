@@ -38,7 +38,6 @@
 #include <linux/pinctrl/machine.h>
 #include <linux/pinctrl/pinctrl.h>
 #include <linux/version.h>
-
 #include "btpower.h"
 #ifdef CONFIG_FMD_ENABLE
 #include "cnss_utils.h"
@@ -197,6 +196,28 @@ static struct vreg_data bt_vregs_info_qca6xx0[] = {
 		{BT_VDD_ASD_LDO, BT_VDD_ASD_LDO_CURRENT}},
 	{NULL, "qcom,bt-vdd-ipa-2p2",  2200000, 2210000, 0, false, true,
 		{BT_VDD_IPA_2p2, BT_VDD_IPA_2p2_CURRENT}},
+};
+
+// Regulator structure for WCN6450 BT SoC series
+static struct vreg_data bt_vregs_info_wcn6450[] = {
+	{NULL, "qcom,bt-vdd-io",	  1256000, 1408000, 0, false, true,
+		{BT_VDD_IO_LDO, BT_VDD_IO_LDO_CURRENT}},
+	{NULL, "qcom,bt-vdd-aon",	  920000,  1040000,	0, false, true,
+		{BT_VDD_AON_LDO, BT_VDD_AON_LDO_CURRENT}},
+
+	/* BT_CX_MX */
+	{NULL, "qcom,bt-vdd-dig",	   920000,	1040000,  0, false, true,
+		{BT_VDD_DIG_LDO, BT_VDD_DIG_LDO_CURRENT}},
+	{NULL, "qcom,bt-vdd-rfa-0p8",  950000,  952000,  0, false, true,
+		{BT_VDD_RFA_0p8, BT_VDD_RFA_0p8_CURRENT}},
+	{NULL, "qcom,bt-vdd-rfa1",	   1856000, 2040000, 0, false, true,
+		{BT_VDD_RFA1_LDO, BT_VDD_RFA1_LDO_CURRENT}},
+	{NULL, "qcom,bt-vdd-rfa2",	   1256000, 1408000, 0, false, true,
+		{BT_VDD_RFA2_LDO, BT_VDD_RFA2_LDO_CURRENT}},
+	{NULL, "qcom,bt-vdd-pa",	   3300000, 3300000, 0, false, true,
+		{BT_VDD_PA_LDO, BT_VDD_PA_LDO_CURRENT}},
+	{NULL, "qcom,bt-vdd-pa-5g",	   3300000, 3300000, 0, false, true,
+		{BT_VDD_ASD_LDO, BT_VDD_ASD_LDO_CURRENT}},//temp mapping of ASD_LDO index
 };
 
 // Regulator structure for kiwi BT SoC series
@@ -369,6 +390,12 @@ static struct pwr_data vreg_info_wcn6750 = {
 	.bt_num_vregs = ARRAY_SIZE(bt_vregs_info_qca6xx0),
 };
 
+static struct pwr_data vreg_info_wcn6450 = {
+	.compatible = "qcom,wcn6450-bt",
+	.bt_vregs = bt_vregs_info_wcn6450,
+	.bt_num_vregs = ARRAY_SIZE(bt_vregs_info_wcn6450),
+};
+
 /* Peach supports both BT & UWB SS. For now it requires
  * only platform regulators to be powered ON.
  */
@@ -405,6 +432,7 @@ static const struct of_device_id bt_power_match_table[] = {
 	{	.compatible = "qcom,kiwi-no-share-ant-power",
 			.data = &vreg_info_kiwi_no_share_ant_power},
 	{	.compatible = "qcom,wcn6750-bt", .data = &vreg_info_wcn6750},
+	{       .compatible = "qcom,wcn6450-bt", .data = &vreg_info_wcn6450},
 	{	.compatible = "qcom,bt-qca-converged", .data = &vreg_info_converged},
 	{	.compatible = "qcom,peach-bt", .data = &vreg_info_peach},
 	{	.compatible = "qcom,wcn786x", .data = &vreg_info_wcn786x},
@@ -818,10 +846,123 @@ static int bt_resetb_operation(int resetb)
 	rc = bt_pull_resetb(resetb, RESETB_GPIO_LOW);
 	if (rc)
 		return rc;
-	msleep(20);
+	usleep_range(20000, 22000);
 	/* making resetb to high after delay */
 	pr_info("BTON: Turn bt_resetb_gpio to High\n");
 	rc = bt_pull_resetb(resetb, RESETB_GPIO_HIGH);
+	return rc;
+}
+
+void bt_configure_wake_capable(struct device_node *child)
+{
+	u32 gpio_id, i;
+	int gpio_id_n;
+	int ret;
+	gpio_id_n = of_property_count_u32_elems(child, "mpm_wake_set_gpios");
+	if (gpio_id_n > 0) {
+		pr_err("Num of GPIOs to be setup for interrupt wakeup capable: %d\n",
+			     gpio_id_n);
+		for (i = 0; i < gpio_id_n; i++) {
+			ret = of_property_read_u32_index(child,
+							 "mpm_wake_set_gpios",
+							 i, &gpio_id);
+			if (ret) {
+				pr_err("Failed to read gpio_id at index: %d\n", i);
+				continue;
+			}
+
+			ret = msm_gpio_mpm_wake_set(gpio_id, 1);
+			if (ret < 0) {
+				pr_err("Failed to setup gpio_id: %d as interrupt wakeup capable, ret: %d\n",
+					     gpio_id, ret);
+			} else {
+				pr_err("gpio_id: %d successfully setup for interrupt wakeup capable\n",
+					     gpio_id);
+			}
+		}
+	} else {
+		pr_err("No GPIOs to be setup for interrupt wakeup capable\n");
+	}
+}
+
+static int bt_xmem_configure_gpio(int on)
+{
+	int rc = 0;
+	struct device_node *child;
+	int bt_reset_gpio = pwr_data->bt_gpio_sys_rst;
+	int wl_reset_gpio = pwr_data->wl_gpio_sys_rst;
+	int bt_sw_ctrl_gpio  =  pwr_data->bt_gpio_sw_ctrl;
+
+	if (on) {
+		if (pwr_data->pdev->dev.of_node) {	
+			child = pwr_data->pdev->dev.of_node;
+			bt_configure_wake_capable(child);
+		}
+		rc = gpio_request(bt_reset_gpio, "bt_sys_rst_n");
+		if (rc) {
+			pr_err("%s: unable to request gpio %d (%d)\n",
+					__func__, bt_reset_gpio, rc);
+			return rc;
+		}
+
+		pr_err("%s: pulling BT_EN GPIO to high", __func__);
+		rc = gpio_direction_output(bt_reset_gpio, 0);
+		if (rc) {
+			pr_err("%s: Unable to set direction\n", __func__);
+			return rc;
+		}
+		msleep(50);
+
+		pr_err("%s: pulling BT_EN GPIO to high", __func__);
+		rc = gpio_direction_output(bt_reset_gpio, 1);
+		if (rc) {
+			pr_err("%s: Unable to set direction\n", __func__);
+			return rc;
+		}
+		msleep(100);
+		if (wl_reset_gpio >= 0) {
+			rc = gpio_request(wl_reset_gpio, "wlan_en_gpio_n");
+			if (rc) {
+				pr_err("unable to request gpio %d (%d)\n", pwr_data->wl_gpio_sys_rst, rc);
+				return rc;
+			}
+
+			pr_err("%s: pulling WLAN GPIO to low", __func__);
+			rc = gpio_direction_output(wl_reset_gpio, 0);
+			if (rc) {
+				pr_err("Unable to set direction\n");
+				return rc;
+			}
+
+			msleep(50);
+			pr_err("%s: pulling WLAN GPIO to high", __func__);
+			rc = gpio_direction_output(wl_reset_gpio, 1);
+			if (rc) {
+				pr_err("Unable to set direction\n");
+				return rc;
+			}
+			msleep(50);
+		}
+		pr_err("%s BT_EN gpio state %d", __func__, gpio_get_value(bt_reset_gpio));
+		if (wl_reset_gpio >= 0)
+			pr_err("%s WLAN_EN gpio state %d", __func__, gpio_get_value(wl_reset_gpio));
+	} else {
+		gpio_set_value(bt_reset_gpio, 0);
+		if (wl_reset_gpio >= 0)
+			gpio_set_value(wl_reset_gpio, 0);
+		msleep(100);
+		if (wl_reset_gpio >=0) {
+			gpio_free(wl_reset_gpio);
+		}
+		pr_info("BT-OFF:bt-reset-gpio(%d) value(%d)\n",
+			bt_reset_gpio, gpio_get_value(bt_reset_gpio));
+		if (bt_sw_ctrl_gpio >= 0) {
+			pr_info("BT-OFF:bt-sw-ctrl-gpio(%d) value(%d)\n",
+				bt_sw_ctrl_gpio,
+				gpio_get_value(bt_sw_ctrl_gpio));
+		}
+
+	}
 	return rc;
 }
 
@@ -861,7 +1002,7 @@ static int bt_configure_gpios(int on)
 		}
 		power_src.platform_state[BT_RESET_GPIO] =
 			gpio_get_value(bt_reset_gpio);
-		msleep(50);
+		usleep_range(50000, 55000);
 		pr_info("BTON:Turn Bt OFF post asserting BT_EN to low\n");
 		pr_info("bt-reset-gpio(%d) value(%d)\n", bt_reset_gpio,
 			gpio_get_value(bt_reset_gpio));
@@ -919,7 +1060,7 @@ static int bt_configure_gpios(int on)
 			}
 			pr_info("BTON: WLAN OFF waiting for 100ms delay\n");
 			pr_info("for AON output to fully discharge\n");
-			msleep(100);
+			usleep_range(100000, 110000);
 			pr_info("BTON: WLAN OFF Asserting BT_EN to high\n");
 			btpower_set_xo_clk_gpio_state(true);
 			if (bt_resetb_gpio  >=  0)
@@ -950,7 +1091,7 @@ static int bt_configure_gpios(int on)
 				gpio_get_value(bt_reset_gpio);
 			btpower_set_xo_clk_gpio_state(false);
 		}
-		msleep(50);
+		usleep_range(50000, 55000);
 #ifdef CONFIG_MSM_BT_OOBS
 		bt_configure_wakeup_gpios(on);
 #endif
@@ -991,7 +1132,7 @@ static int bt_configure_gpios(int on)
 		bt_configure_wakeup_gpios(on);
 #endif
 		gpio_set_value(bt_reset_gpio, 0);
-		msleep(100);
+		usleep_range(100000, 110000);
 		pr_info("BT-OFF:bt-reset-gpio(%d) value(%d)\n",
 			bt_reset_gpio, gpio_get_value(bt_reset_gpio));
 		if (bt_sw_ctrl_gpio >= 0) {
@@ -1089,6 +1230,16 @@ static int bt_regulators_pwr(int pwr_state)
 	} else if (pwr_state == POWER_DISABLE) {
 		/* Power Off */
 		if (pwr_data->bt_gpio_sys_rst > 0) {
+			if (pwr_data->bt_sec_hw_disable) {
+				pr_err("%s: secure hw mode on, not allowed to access gpio",
+					__func__);
+			}else {
+				if (!get_fmd_mode())
+					bt_configure_gpios(POWER_DISABLE);
+			}
+		}
+		//wlan gpio off
+		if (pwr_data->wl_gpio_sys_rst > 0) {
 			if (pwr_data->bt_sec_hw_disable) {
 				pr_err("%s: secure hw mode on, not allowed to access gpio",
 					__func__);
@@ -1255,7 +1406,11 @@ static int platform_regulators_pwr(int pwr_state)
 						regulator_get_voltage(platform_vregs->reg);
 			}
 		}
-		rc = bt_configure_gpios(POWER_ENABLE);
+		if(pwr_data->is_xmem_enabled) {
+			rc = bt_xmem_configure_gpio(POWER_ENABLE);
+		} else {
+			rc = bt_configure_gpios(POWER_ENABLE);
+		}
 		if (rc < 0) {
 			pr_err("%s: bt_power gpio config failed\n",
 				__func__);
@@ -1264,7 +1419,11 @@ static int platform_regulators_pwr(int pwr_state)
 		break;
 	case POWER_DISABLE:
 		if (!get_fmd_mode()) {
-			rc = bt_configure_gpios(POWER_DISABLE);
+			if(pwr_data->is_xmem_enabled) {
+				rc = bt_xmem_configure_gpio(POWER_DISABLE);
+			} else {
+				rc = bt_configure_gpios(POWER_DISABLE);
+			}
 			if (rc < 0) {
 				pr_err("%s: bt_power gpio config failed\n",
 					__func__);
@@ -1579,7 +1738,7 @@ static int get_gpio_dt_pinfo(struct platform_device *pdev)
 		pr_warn("sw_cntrl-gpio not provided in devicetree\n");
 	}
 
-	if (pinctrl1) {
+	if (!IS_ERR(pinctrl1)) {
 		sw_ctrl = pinctrl_lookup_state(pinctrl1, "sw_ctrl");
 		if (IS_ERR_OR_NULL(sw_ctrl)) {
 			ret = PTR_ERR(sw_ctrl);
@@ -2498,7 +2657,9 @@ static void bt_power_vote(struct work_struct *work)
 			ret = btpower_off((enum plt_pwr_state)request);
 		else if (request == POWER_ON_BT_RETENION || request == POWER_ON_UWB_RETENION)
 			ret = btpower_retenion(request);
-		else if (request >= BT_ACCESS_REQ && request <= UWB_RELEASE_ACCESS) {
+		else if (request == BT_GET_PWR_STATE) {
+			ret = get_pwr_state();
+		} else if (request >= BT_ACCESS_REQ && request <= UWB_RELEASE_ACCESS) {
 			ret = btpower_access_ctrl(request);
 			pr_info("%s: grant status %s", __func__, ConvertGrantRetToString((int)ret));
 		}
@@ -2559,10 +2720,12 @@ int btpower_handle_client_request(unsigned int cmd, int arg)
 
 	pr_info("%s: Start of %s cmd request to %s.\n",
 		__func__,
-		(cmd == BT_CMD_PWR_CTRL ? "BT_CMD_PWR_CTRL" : "UWB_CMD_PWR_CTRL"),
+		(cmd == BT_CMD_PWR_CTRL ? "BT_CMD_PWR_CTRL" : (cmd == UWB_CMD_PWR_CTRL ? "UWB_CMD_PWR_CTRL" : "BT_CMD_GET_PWR_STATE")),
 		ConvertClientReqToString(arg));
 
-	if (cmd == BT_CMD_PWR_CTRL) {
+	if (cmd == BT_CMD_GET_PWR_STATE) {
+		ret = schedule_client_voting(BT_GET_PWR_STATE);
+	} else if (cmd == BT_CMD_PWR_CTRL) {
 		switch ((int)arg) {
 		case POWER_DISABLE:
 			ret = schedule_client_voting(POWER_OFF_BT);
@@ -2886,6 +3049,52 @@ int bt_kernel_panic(char *arg) {
 	return ret;
 }
 
+static void *btpower_copy_from_user(void __user *us_ptr, size_t us_size)
+{
+	void *kernel_mem;
+	size_t bytes_copied = 0;
+	size_t chunk_size;
+	int ret;
+
+	/* Allocate kernel memory */
+	kernel_mem = vmalloc(us_size);
+	if (!kernel_mem) {
+		pr_err("%s: Failed to allocate kernel memory of size %zu\n",
+			__func__, us_size);
+		return NULL;
+	}
+
+	memset(kernel_mem, 0, us_size);
+
+	pr_info("%s: Copying %zu bytes from user space in chunks\n",
+		__func__, us_size);
+
+	/* Copy data in chunks */
+	while (bytes_copied < us_size) {
+		chunk_size = min(us_size - bytes_copied, BTPOWER_COPY_CHUNK_SIZE);
+
+		ret = copy_from_user((char *)kernel_mem + bytes_copied,
+				     (char __user *)us_ptr + bytes_copied,
+				     chunk_size);
+		if (ret) {
+			pr_err("%s: Failed to copy chunk at offset %zu, %d bytes remaining\n",
+				__func__, bytes_copied, ret);
+			vfree(kernel_mem);
+			return NULL;
+		}
+
+		bytes_copied += chunk_size;
+
+		pr_debug("%s: Copied %zu/%zu bytes\n",
+			__func__, bytes_copied, us_size);
+	}
+
+	pr_info("%s: Successfully copied %zu bytes from user space\n",
+		__func__, us_size);
+
+	return kernel_mem;
+}
+
 static void __noreturn uwb_kernel_panic(unsigned long arg)
 {
 	unsigned long panic_reason = 0;
@@ -2979,6 +3188,7 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		);
 #endif
 		break;
+	case BT_CMD_GET_PWR_STATE:
 	case BT_CMD_PWR_CTRL:
 	case UWB_CMD_PWR_CTRL: {
 		ret = btpower_handle_client_request(cmd, (int)arg);
@@ -3082,12 +3292,90 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			ret = -EFAULT;
 		}
 		break;
+	case BT_CMD_XMEM_ENABLED: {
+		pr_info("%s: Setting xmem flag to %d", __func__, (int)arg);
+		if((int)arg == 1)
+			pwr_data->is_xmem_enabled = true;
+		else
+			pwr_data->is_xmem_enabled = false;
+		break;
+	}	
+	case BT_STORE_SSR_DUMPS:
+		{
+		struct bt_dump_info mem_info;
+		mem_info.data = NULL;
+		mem_info.size =0;
+
+		if(kernel_dump_data){
+			pr_err("%s: BT_STORE_SSR_DUMPS already captured; rejecting duplicate request\n", __func__);
+			ret = -EALREADY;
+			break;
+		}
+
+		/* Copy meminfo struct from user space */
+		if (copy_from_user(&mem_info, (struct bt_dump_info __user *)arg, sizeof(struct bt_dump_info))) {
+			pr_err("%s: Failed to copy meminfo from user space\n", __func__);
+			ret = -EFAULT;
+			break;
+		}
+
+		// Verify mem_info
+		if (!mem_info.data) {
+			pr_err("%s: Invalid data pointer in meminfo\n", __func__);
+			ret = -EINVAL;
+		}
+		if ( mem_info.size <= 0 ){
+			pr_err("%s: Invalid data size in meminfo\n", __func__);
+			ret = -EINVAL;
+		}
+		if ( mem_info.size >= (50 * 1024 * 1024) ){
+			pr_err("%s: Size %zu too large, unresonable size.\n",
+				__func__, mem_info.size);
+			ret = -EFBIG;
+		}
+		if (!access_ok(mem_info.data, mem_info.size)) {
+			pr_err("%s: Invalid user space memory range [%p-%p]\n",
+				__func__, mem_info.data, (char __user *)mem_info.data + mem_info.size);
+			ret = -EFAULT;
+		}
+		// Verify that data at mem_info.data is "KDMP"
+		{
+			uint32_t magic;
+			if (copy_from_user(&magic, mem_info.data, sizeof(uint32_t))) {
+				pr_err("%s: Failed to copy magic value from user space\n", __func__);
+				ret = -EFAULT;
+			}
+
+			if (magic != KERNEL_DUMP_MAGIC) {
+				pr_err("%s: Invalid magic: expected 0x%08X, got 0x%08X\n",
+				       __func__, KERNEL_DUMP_MAGIC, magic);
+				ret = -EINVAL;
+			}
+		}
+
+		if(ret){ break; }
+
+		pr_info("%s: Received request to copy %zu bytes\n", __func__, mem_info.size);
+
+		kernel_dump_data = btpower_copy_from_user(mem_info.data, mem_info.size);
+
+		if (!kernel_dump_data) {
+			pr_err("%s: Failed to copy dump data from user space\n", __func__);
+			ret = -EFAULT;
+			break;
+		}
+
+		pr_info("%s: Successfully copied [%lu] bytes of dump data to kernel space at location kernel_dump_data=[%p]\n", __func__, mem_info.size, kernel_dump_data);
+
+		}
+		break;
 
 	default:
 		return -ENOIOCTLCMD;
 	}
 	return ret;
 }
+
 static struct platform_driver bt_power_driver = {
 	.probe = bt_power_probe,
 	.remove = bt_power_remove,

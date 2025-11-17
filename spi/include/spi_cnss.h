@@ -13,7 +13,7 @@
 #define SPI_SOFT_RESET_BIT  BIT(0)
 #define SPI_SLEEP_CMD_BIT  BIT(1)
 #define SPI_CNSS_IPC_LOG_BIT  BIT(2)
-
+#define SPI_PROTOCOL_SWITCH_CMD_BIT BIT(3)
 /*
 * Protocol Indicator
 */
@@ -34,6 +34,8 @@ enum cmd_type {
 	USER_DATA_WRITE = 3,
 	USER_WRITE = 5,
 	SRESET = 6,
+	PROTOCOL_SWITCH = 7,
+	PROTOCOL_VERSION_READ = 8,
 };
 
 /*

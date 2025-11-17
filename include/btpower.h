@@ -12,6 +12,7 @@
 #include <linux/soc/qcom/qcom_aoss.h>
 #include <linux/workqueue.h>
 #include <linux/skbuff.h>
+#include <linux/vmalloc.h>
 
 /*
  * voltage regulator information required for configuring the
@@ -138,6 +139,7 @@ enum plt_pwr_state {
 	UWB_ACCESS_REQ,
 	BT_RELEASE_ACCESS,
 	UWB_RELEASE_ACCESS,
+	BT_GET_PWR_STATE,
 	BT_MAX_PWR_STATE,
 };
 
@@ -648,6 +650,11 @@ struct btpower_state_machine {
 	enum grant_states grant_pending;
 };
 
+struct bt_dump_info{
+	unsigned long size;
+	char *data;
+};
+
 #define BTPWR_MAX_REQ         BT_MAX_PWR_STATE 
 /*
  * Platform data for the bluetooth power driver.
@@ -712,6 +719,7 @@ struct platform_pwr_data {
 	struct nvmem_cell *nvmem_cell_fmd_chg_pon;
 	struct nvmem_cell *nvmem_cell_fmd_cnt2_stop;
 	u32 fmd_clk_gpio_id;
+	bool is_xmem_enabled;
 };
 
 int btpower_register_slimdev(struct device *dev);
@@ -736,6 +744,14 @@ int bt_aop_pdc_reconfig(struct platform_pwr_data *pdata);
 #define UWB_CMD_ACCESS_CTRL         0xbfe5
 #define UWB_GET_SSR_STATE           0xbfe6
 #define BT_CMD_FMD_OPERATION        0xbfb2
+#define BT_CMD_XMEM_ENABLED         0xbfb3
+#define BT_CMD_GET_PWR_STATE        0xbfb4
+#define BT_STORE_SSR_DUMPS          0xbfd0
+
+static void *kernel_dump_data = 0;
+#define BTPOWER_COPY_CHUNK_SIZE (64 * 1024)  /* 64KB chunks */
+#define KERNEL_DUMP_MAGIC 0x4B444D50 // "KDMP" in ASCII
+
 
 #ifdef CONFIG_MSM_BT_OOBS
 #define BT_CMD_OBS_VOTE_CLOCK		0xbfd1
