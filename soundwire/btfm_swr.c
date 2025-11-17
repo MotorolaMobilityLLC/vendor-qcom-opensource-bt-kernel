@@ -266,6 +266,17 @@ static int btfm_swr_probe(struct swr_device *pdev)
 	pbtfmswr->swr_slave = pdev;
 	pbtfmswr->dev = &pdev->dev;
 	pbtfmswr->initialized = false;
+	pbtfmswr->diff_intf_index_for_rx_tx = 0;
+
+	ret = of_property_read_u32(pdev->dev.of_node,
+			"qcom,use-diff-intf-idx-for-rx-tx",
+			&pbtfmswr->diff_intf_index_for_rx_tx);
+	if (ret) {
+		BTFMSWR_INFO("No qcom,use-diff-intf-idx-for-rx-tx, setting to 0");
+		pbtfmswr->diff_intf_index_for_rx_tx = 0;
+	}
+	BTFMSWR_INFO("diff_intf_index_for_rx_tx value: %d",
+		pbtfmswr->diff_intf_index_for_rx_tx);
 
 	// register with ALSA
 	ret = btfm_swr_register_hw_ep(pbtfmswr);
@@ -348,4 +359,3 @@ module_exit(btfm_swr_exit);
 
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("BTFM SoundWire Slave driver");
-

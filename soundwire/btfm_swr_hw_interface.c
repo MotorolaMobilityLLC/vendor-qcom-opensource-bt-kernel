@@ -14,6 +14,7 @@
 #include "btfm_codec_hw_interface.h"
 
 #define LPAIF_AUD     0x05
+#define QIF_AUD     0x0A
 
 static int bt_soc_enable_status;
 int btfm_feedback_ch_setting;
@@ -324,14 +325,34 @@ int btfm_swr_dai_get_configs(void *dai, void *config, uint8_t id)
 	hwep_config->num_channels = btfmswr->num_channels;
 	hwep_config->active_channel_mask = (btfmswr->num_channels == 2 ?
 					   TWO_CHANNEL_MASK : ONE_CHANNEL_MASK);
-	hwep_config->lpaif = LPAIF_AUD;
+	if (btfmswr->diff_intf_index_for_rx_tx == 1) {
+		hwep_config->lpaif = QIF_AUD;
 
-	if (id == BTAUDIO_RX2 || id == BTAUDIO_TX2) {
-		BTFMSWR_INFO("using interface index 2 for DAI id %u", id);
-		hwep_config->inf_index = 2;
-	} else {
-		BTFMSWR_INFO("using interface index 1 for DAI id %u", id);
-		hwep_config->inf_index = 1;
+		if (id == BTAUDIO_RX) {
+			BTFMSWR_INFO("using interface index 15 for DAI id %u", id);
+			hwep_config->inf_index = 15;
+		} else	if (id == BTAUDIO_TX) {
+			BTFMSWR_INFO("using interface index 19 for DAI id %u", id);
+			hwep_config->inf_index = 19;
+		} else	if (id == BTAUDIO_RX2) {
+			BTFMSWR_INFO("using interface index 16 for DAI id %u", id);
+			hwep_config->inf_index = 16;
+		} else if (id == BTAUDIO_TX2) {
+			BTFMSWR_INFO("using interface index 20 for DAI id %u", id);
+			hwep_config->inf_index = 20;
+		} else {
+			BTFMSWR_ERR("Unknown DAI id,using interface index 1 for DAI id %u", id);
+			hwep_config->inf_index = 1;
+		}
+	} else { /* btfmswr->diff_intf_index_for_rx_tx is 0 */
+		hwep_config->lpaif = LPAIF_AUD;
+		if (id == BTAUDIO_RX2 || id == BTAUDIO_TX2) {
+			BTFMSWR_INFO("using interface index 2 for DAI id %u", id);
+			hwep_config->inf_index = 2;
+		} else {
+			BTFMSWR_INFO("using interface index 1 for DAI id %u", id);
+			hwep_config->inf_index = 1;
+		}
 	}
 	return 1;
 }
