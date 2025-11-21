@@ -1130,17 +1130,22 @@ static int __btspi_send_msg(struct btspi_priv *spi_drv, struct btspi_user **usr)
 		timeout = wait_for_completion_interruptible_timeout(&spi_drv->buff_wait, xfer_timeout);
 		spi_drv->wait_to_notify = false;
 		if (timeout <= 0 && spi_drv->client.HBUF_LEN != 0) {
-			BTSPI_ERR(spi_drv,"%s: couldnt get buffer free in time\n",__func__);
-			list_for_each_entry_safe(user_pkt, user_pkt_temp, &spi_drv->tx_list, list) {
-			*usr = &spi_drv->user[user_pkt->id];
-		}
-		return -EBUSY;
+			if (spi_drv->do_ssr) {
+				BTSPI_ERR(spi_drv,"%s: couldnt get buffer free, HBUF_LEN is non-zero >> Doing force crash\n",
+					__func__);
+			} else {
+				BTSPI_ERR(spi_drv,"%s: couldnt get buffer free in time\n",__func__);
+				list_for_each_entry_safe(user_pkt, user_pkt_temp, &spi_drv->tx_list, list) {
+					*usr = &spi_drv->user[user_pkt->id];
+				}
+				return -EBUSY;
+			}
 		}
 	}
 	mutex_lock(&spi_drv->irq_lock);
 	len = spi_drv->client.HBUF_LEN;
 	BTSPI_DBG(spi_drv,"%s: Read len again %d\n",__func__, len);
-	if (len == 0 && !spi_drv->write_pending) {
+	if ((len == 0 && !spi_drv->write_pending) || (len != 0 && spi_drv->do_ssr)) {
 		list_for_each_entry_safe(user_pkt, user_pkt_temp, &spi_drv->tx_list, list) {
 			BTSPI_DBG(spi_drv,"%s user id = %d\n",__func__, user_pkt->id);
 			//mutex_lock(&spi_drv->xfer_lock);
@@ -1151,6 +1156,7 @@ static int __btspi_send_msg(struct btspi_priv *spi_drv, struct btspi_user **usr)
 			*usr = &spi_drv->user[user_id];
 			//mutex_unlock(&spi_drv->xfer_lock);
 		}
+		spi_drv->do_ssr = false;
 	} else {
 		BTSPI_ERR(spi_drv,"%s: host buffer not available or write pending, wait for oob\n",__func__);
 		return -EBUSY;
@@ -2083,7 +2089,11 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 	}
 	//spi_drv->sleep_enabled = (user_req->reserved[0] & SPI_SLEEP_CMD_BIT);
 	spi_drv->add_header = (user_req->reserved[0] & 0x40);
-	if (user_req->cmd == USER_WRITE) {
+	if ((user_req->cmd == USER_WRITE) || (user_req->cmd == DO_SSR)) {
+		if (user_req->cmd == DO_SSR) {
+			BTSPI_ERR(spi_drv,"%s crash cmd received\n",__func__);
+			spi_drv->do_ssr = true;
+		}
 		data_buf = btspi_kzalloc(spi_drv, user_req->data_len);
 		if (!data_buf) {
 			BTSPI_ERR(spi_drv,"%s: buffer alloc failed\n",__func__);
@@ -2121,7 +2131,7 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 			BTSPI_ERR(spi_drv, "%s:SpiCnssError err timeout for sync_wait\n",__func__);
 			return -ETIMEDOUT;
 		}
-		BTSPI_ERR(spi_drv, "%s: protocol context switch  completed, returning len = %ld\n", __func__, len);
+		BTSPI_ERR(spi_drv, "%s: protocol context switch completed, returning len = %ld\n", __func__, len);
 #ifdef CONFIG_SLEEP
 	//BTSPI_ERR(spi_drv, "%s: btspi_runtime_mark_last_busy",__func__);
 	pm_runtime_mark_last_busy(spi_drv->dev);

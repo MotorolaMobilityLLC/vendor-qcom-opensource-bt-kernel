@@ -341,6 +341,7 @@ struct btspi_priv {
 	struct completion resume_wait;
 	atomic_t check_resume_wait;
 	bool wait_to_notify;
+	bool do_ssr;
 	struct mutex state_lock;
 	struct mutex mem_lock;
 	u8 *client_irq_buf;
