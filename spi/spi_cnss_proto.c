@@ -2413,9 +2413,12 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		spi_drv->ipc_log_enable = false;
 		return -EFAULT;
 	}
-	if (user_req->data_len > (spi_drv->client.HBUF_SIZE - 2)) {//2 bytes for proto byte and host id
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError invalid payload length: %d\n",__func__, user_req->data_len);
-		return -EINVAL;
+	if (user_req->proto_ind != HCI_PACKET_TYPE_CRASH_EVT) {
+		if (user_req->data_len > (spi_drv->client.HBUF_SIZE - 2)) {
+			//2 bytes for proto byte and host id
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError invalid payload length: %d\n",__func__, user_req->data_len);
+			return -EINVAL;
+		}
 	}
 	SPI_CNSS_DBG(spi_drv,"%s command = %d, len = %d, user bit = %d \n",
 				__func__, user_req->cmd, user_req->data_len, user_req->reserved[0]);
