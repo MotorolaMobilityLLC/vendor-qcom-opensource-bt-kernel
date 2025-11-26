@@ -321,6 +321,7 @@ struct btspi_priv {
 	struct mutex read_lock;
 	struct mutex irq_lock;
 	struct mutex sleep_lock;
+	struct mutex tx_lock;
 	struct spi_usr_request usr_req;
 	struct wait_queue_head sync_wait;
 	struct kthread_work bh_work;
