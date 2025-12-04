@@ -34,6 +34,7 @@ enum cmd_type {
 	USER_DATA_WRITE = 3,
 	USER_WRITE = 5,
 	SRESET = 6,
+	DO_SSR = 0x0A,
 };
 
 /*

@@ -70,6 +70,7 @@ struct btfmswr {
 	uint8_t num_channels;
 	int soc_index;
 	struct soc_port_mapping *p_dai_port;
+	uint32_t diff_intf_index_for_rx_tx;
 };
 
 /**

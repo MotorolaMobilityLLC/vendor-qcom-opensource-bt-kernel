@@ -25,8 +25,8 @@
 #define SPI_IRQ_TIMEOUT 2000
 #define XFER_PROT_VER_CHANGE 2000
 #define NOP_XFER_TIMEOUT 150
-#define SPI_AUTOSUSPEND_DELAY 300 //XFER_TIMEOUT + 50
 #define CLIENT_WAKE_TIME_OUT 350 //NOP_XFER_TIMEOUT*2 + 50
+#define SPI_AUTOSUSPEND_DELAY CLIENT_WAKE_TIME_OUT + 10 //XFER_TIMEOUT + 50
 #define SPI_CLIENT_SLEEP_TIME_MS 250
 
 #define SPI_WRITE_OPCODE    (0x02)
@@ -323,8 +323,8 @@ struct btspi_priv {
 	struct mutex sleep_lock;
 	struct spi_usr_request usr_req;
 	struct wait_queue_head sync_wait;
-	struct work_struct bh_work;
-	struct workqueue_struct *bh_work_wq;
+	struct kthread_work bh_work;
+	struct kthread_worker *bh_worker;
 	struct work_struct sleep_work;
 	struct workqueue_struct *sleep_wq;
 	atomic_t rx_avail;
@@ -341,6 +341,7 @@ struct btspi_priv {
 	struct completion resume_wait;
 	atomic_t check_resume_wait;
 	bool wait_to_notify;
+	bool do_ssr;
 	struct mutex state_lock;
 	struct mutex mem_lock;
 	u8 *client_irq_buf;

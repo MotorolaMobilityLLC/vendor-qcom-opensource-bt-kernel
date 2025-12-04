@@ -314,5 +314,6 @@ struct spi_cnss_priv {
 	volatile bool ipc_log_enable;
 	atomic_t write_err_code;
 	int protocol_version;
+	int ddr_dump_region_index;
 };
 #endif //__LINUX_SPI_CNSS_PROTO_H
