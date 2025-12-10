@@ -9,6 +9,7 @@ targets = [
     "malabar",
     "art",
     "hamoa",
+    "art16k",
 ]
 
 la_variants = [

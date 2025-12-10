@@ -153,9 +153,9 @@ def define_malabar():
         ]
     )
 
-def define_art():
+def define_art(target):
     define_bt_modules(
-        target = "art",
+        target = target,
         modules = [
             "btpower",
             "radio-i2c-rtc6226-qca",
