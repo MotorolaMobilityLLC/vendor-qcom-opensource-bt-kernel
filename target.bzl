@@ -160,12 +160,17 @@ def define_art():
             "btpower",
             "radio-i2c-rtc6226-qca",
             "spi_cnss_proto",
-	        "btspiproto",
+            "btspiproto",
+            "btfmcodec",
+            "bt_fm_swr",
          ],
          config_options = [
              "CONFIG_MSM_BT_POWER",
              "CONFIG_I2C_RTC6226_QCA",
              "CONFIG_SPI_CNSS_PROTO",
-	     "CONFIG_BT_SPI_PROTOCOL",
+             "CONFIG_BT_SPI_PROTOCOL",
+             "CONFIG_BTFM_CODEC",
+             "CONFIG_BTFM_SWR",
+             "CONFIG_SWR_DLKM_AVAILABLE",
         ]
    )
