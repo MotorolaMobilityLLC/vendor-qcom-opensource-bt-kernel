@@ -330,6 +330,7 @@ struct btspi_priv {
 	struct workqueue_struct *sleep_wq;
 	atomic_t rx_avail;
 	struct client_info client;
+	atomic_t bh_pending;
 	bool write_pending;
 	bool read_pending;
 	bool context_read_pending;
