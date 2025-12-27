@@ -20,7 +20,7 @@ ifeq ($(call is-board-platform-in-list, taro kalama pineapple blair sun parrot c
 BT_SELECT := CONFIG_MSM_BT_POWER=m
 BT_SELECT += CONFIG_I2C_RTC6226_QCA=m
 
-ifneq ($(call is-board-platform-in-list, parrot canoe chora hamoa), true)
+ifneq ($(call is-board-platform-in-list, parrot canoe chora hamoa art), true)
 BT_SELECT += CONFIG_FMD_ENABLE=y
 endif
 
