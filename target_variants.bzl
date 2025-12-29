@@ -6,6 +6,7 @@ targets = [
     "vienna",
     "parrot",
     "chora",
+    "malabar",
     "art",
 ]
 
@@ -34,6 +35,7 @@ vm_target_bases = [
     "sun",
     "canoe",
     "chora",
+    "malabar",
     "art",
 ]
 
