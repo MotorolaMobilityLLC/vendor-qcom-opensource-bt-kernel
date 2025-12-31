@@ -358,5 +358,10 @@ struct btspi_priv {
 	bool context_sync_ongoing;
 	enum spi_protocol_version spi_protocol_ver;
 	bool is_btspi_log_disabled;
+
+	/* Activity tracking fields for suspend decisions */
+	unsigned long last_tx_time;
+	unsigned long last_irq_time;
+
 };
 #endif //__LINUX_SPI_CNSS_PROTO_H
