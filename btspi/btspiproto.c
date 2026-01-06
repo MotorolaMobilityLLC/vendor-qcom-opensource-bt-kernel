@@ -1942,16 +1942,21 @@ static void btspi_handle_work(struct kthread_work *work)
 	 * Avoid expensive CRF/len reads and PM churn in this state.
 	 */
 	if (spi_drv->read_pending && !spi_drv->wait_to_notify) {
-		BTSPI_DBG(spi_drv, "%s: RX backpressured, skipping context read\n", __func__);
-		/* Clear bh_pending before early return */
-		atomic_set(&spi_drv->bh_pending, 0);
-		mutex_unlock(&spi_drv->irq_lock);
+		mutex_lock(&spi_drv->read_lock);
+		if (spi_drv->read_pending) {
+			mutex_unlock(&spi_drv->read_lock);
+			BTSPI_DBG(spi_drv, "%s: RX backpressured, skipping context read\n", __func__);
+			/* Clear bh_pending before early return */
+			atomic_set(&spi_drv->bh_pending, 0);
+			mutex_unlock(&spi_drv->irq_lock);
 #ifdef CONFIG_AGGRESSIVE_SLEEP
-		if (spi_drv->sleep_enabled) {
-			mod_timer(&spi_drv->client_sleep_timer, jiffies + msecs_to_jiffies(CLIENT_WAKE_TIME_OUT));
-		}
+			if (spi_drv->sleep_enabled) {
+				mod_timer(&spi_drv->client_sleep_timer, jiffies + msecs_to_jiffies(CLIENT_WAKE_TIME_OUT));
+			}
 #endif
-		return;
+			return;
+		}
+		mutex_unlock(&spi_drv->read_lock);
 	}
 
 process_critical:
@@ -2056,9 +2061,11 @@ process_critical:
 			BTSPI_INFO(spi_drv, "%s: data available, starting read\n", __func__);
 			/* Release irq_lock before calling __btspi_read_msg to maintain consistent lock ordering */
 			mutex_unlock(&spi_drv->irq_lock);
+			mutex_lock(&spi_drv->read_lock);
 			ret = __btspi_read_msg(spi_drv);
 			if (ret < 0)
 				BTSPI_ERR(spi_drv, "%s: __btspi_read_msg failed\n", __func__);
+			mutex_unlock(&spi_drv->read_lock);
 			mutex_lock(&spi_drv->irq_lock);
 		}
 	} else if (spi_drv->read_pending) {
