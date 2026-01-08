@@ -182,10 +182,12 @@ def define_hamoa():
        modules = [
            "btpower",
            "radio-i2c-rtc6226-qca",
+           "bt_fm_slim",
         ],
     config_options = [
         "CONFIG_MSM_BT_POWER",
         "CONFIG_I2C_RTC6226_QCA",
         "CONFIG_FMD_ENABLE",
+        "CONFIG_BTFM_SLIM",
     ]
   )
