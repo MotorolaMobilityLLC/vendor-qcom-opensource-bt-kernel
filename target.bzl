@@ -169,8 +169,23 @@ def define_art():
              "CONFIG_I2C_RTC6226_QCA",
              "CONFIG_SPI_CNSS_PROTO",
              "CONFIG_BT_SPI_PROTOCOL",
+             "CONFIG_FMD_ENABLE",
              "CONFIG_BTFM_CODEC",
              "CONFIG_BTFM_SWR",
              "CONFIG_SWR_DLKM_AVAILABLE",
         ]
-   )
+  )
+
+def define_hamoa():
+    define_bt_modules(
+       target = "hamoa",
+       modules = [
+           "btpower",
+           "radio-i2c-rtc6226-qca",
+        ],
+    config_options = [
+        "CONFIG_MSM_BT_POWER",
+        "CONFIG_I2C_RTC6226_QCA",
+        "CONFIG_FMD_ENABLE",
+    ]
+  )

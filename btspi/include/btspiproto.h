@@ -321,6 +321,7 @@ struct btspi_priv {
 	struct mutex read_lock;
 	struct mutex irq_lock;
 	struct mutex sleep_lock;
+	struct mutex tx_lock;
 	struct spi_usr_request usr_req;
 	struct wait_queue_head sync_wait;
 	struct kthread_work bh_work;
@@ -329,6 +330,7 @@ struct btspi_priv {
 	struct workqueue_struct *sleep_wq;
 	atomic_t rx_avail;
 	struct client_info client;
+	atomic_t bh_pending;
 	bool write_pending;
 	bool read_pending;
 	bool context_read_pending;
@@ -356,5 +358,10 @@ struct btspi_priv {
 	bool context_sync_ongoing;
 	enum spi_protocol_version spi_protocol_ver;
 	bool is_btspi_log_disabled;
+
+	/* Activity tracking fields for suspend decisions */
+	unsigned long last_tx_time;
+	unsigned long last_irq_time;
+
 };
 #endif //__LINUX_SPI_CNSS_PROTO_H
