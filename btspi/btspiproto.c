@@ -1725,7 +1725,7 @@ static int __btspi_suspend_common(struct btspi_priv *spi_drv)
 	 * The state might be stale or incorrect. Always verify with btspi_client_sleep()
 	 * which checks the actual hardware and system conditions.
 	 */
-	if (spi_drv->client_state == RESET) {
+	if (spi_drv->client_state == RESET || spi_drv->client_state == ASLEEP) {
 		return 0;
 	}
 
@@ -1763,7 +1763,7 @@ void btspi_sleep_timeout_handler(struct timer_list *t)
 	if (spi_drv->context_read_pending || spi_drv->read_pending || gpio_get_value(spi_drv->gpio) ||
 		spi_drv->client_state == ASLEEP || spi_drv->write_pending ||
 		timer_pending(&spi_drv->client_sleep_timer) || spi_drv->client_state == RESET) {
-		BTSPI_ERR(spi_drv, "%s: Pending Tasks. Ignore sleep cmd\n",__func__);
+		BTSPI_ERR(spi_drv, "%s: Pending Tasks or already in sleep Ignore sleep cmd\n",__func__);
 		return;
 	}
 
