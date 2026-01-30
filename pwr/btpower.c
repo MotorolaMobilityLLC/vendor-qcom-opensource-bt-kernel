@@ -457,6 +457,7 @@ static void bt_power_vote(struct work_struct *work);
 void fmd_set_sdam_bit(unsigned char arg);
 void fmd_reboot_on_usb_detection(unsigned char arg);
 void fmd_write_stop_counter(unsigned char arg);
+void bt_power_get_transport(struct device *pdev);
 
 static struct {
 	int platform_state[BT_POWER_SRC_SIZE];
@@ -1452,6 +1453,20 @@ regulator_failed:
 	return rc;
 }
 
+void bt_power_get_transport(struct device *pdev) {
+       struct device_node *np = NULL;
+       np = pdev->of_node;
+       if(np) {
+			if (of_property_read_bool(np, "qcom,bt-spi")) {
+				pwr_data->transport_type_ = BT_TRANSPORT_SPI;
+				pr_info("%s: bt transport is SPI (from DT property)\n", __func__);
+			}
+			pr_info("%s: final transport_type: %d\n", __func__, pwr_data->transport_type_);
+       } else {
+               pr_info("%s: No device node found\n", __func__);
+       }
+}
+
 static int power_regulators(int core_type, int mode)
 {
 	int ret = 0;
@@ -1980,6 +1995,7 @@ static int bt_power_probe(struct platform_device *pdev)
 	pwr_data->pdev = pdev;
 	pwr_data->reftask_bt = NULL;
 	pwr_data->reftask_uwb = NULL;
+	pwr_data->transport_type_ = BT_TRANSPORT_UART;
 
 	struct device *devi = &pwr_data->pdev->dev;
 	int rc = 0;
@@ -2092,6 +2108,8 @@ static int bt_power_probe(struct platform_device *pdev)
 
 	bt_power_pdc_init_params(pwr_data);
 	btpower_aop_mbox_init(pwr_data);
+	if(of_property_read_bool(pdev->dev.of_node, "qcom,wcn8850-bt"))
+		bt_power_get_transport(&(pdev->dev));
 
 	probe_finished = true;
 	return 0;
@@ -3264,6 +3282,15 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			pwr_data->is_xmem_enabled = false;
 		break;
 	}
+	case BT_GET_TRANSPORT_TYPE: {
+        if(copy_to_user((void __user *)arg, &pwr_data->transport_type_,
+            sizeof(pwr_data->transport_type_))) {
+            pr_err("%s: copy to user failed%d\n", __func__, pwr_data->transport_type_);
+            ret = -EFAULT;
+        }
+        pr_info("%s: transport_type_ : %d\n", __func__, pwr_data->transport_type_);
+        break;
+	}	
 	case BT_STORE_SSR_DUMPS:
 		{
 		struct bt_dump_info mem_info;
