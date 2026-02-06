@@ -216,9 +216,9 @@ static void btspi_parse_and_enqueue(struct btspi_priv *spi_drv, u8 *rx_buf, int 
 	}
 	usr = &spi_drv->user[1];
 	ret = kfifo_put(&usr->user_fifo, cp);
-	if (ret == 0/*kfifo_len(&usr.user_fifo) == MAX_CLIENT_PKTS*/) {
-		BTSPI_ERR(spi_drv,"%s: fifo is full\n",__func__);
-		usr->fifo_full = true;
+	if (ret == 0) {
+		BTSPI_ERR(spi_drv, "%s: fifo is full\n", __func__);
+		btspi_kfree(spi_drv, (void **)&cp.data_buf);
 		return;
 	}
 	BTSPI_DBG(spi_drv, "%s: notify data available\n",__func__);
@@ -298,14 +298,13 @@ void* btspi_kzalloc(struct btspi_priv *spi_drv, int size)
 {
 	void *ptr = NULL;
 	mutex_lock(&spi_drv->mem_lock);
-	BTSPI_DBG(spi_drv,"%s: requesting size = %d\n",__func__, size);
 	ptr = kzalloc(size, GFP_ATOMIC);
 	if (ptr) {
 		atomic_inc(&spi_drv->spi_alloc_cnt);
 		BTSPI_DBG(spi_drv,"%s: Allocated Total buffers now : %d Current pointer:%p allocated size:%d\n", __func__, atomic_read(&spi_drv->spi_alloc_cnt), ptr,size);
 	}
 	else {
-		BTSPI_ERR(spi_drv,"%s: Mem alloc failed \n", __func__);
+		BTSPI_ERR(spi_drv,"%s: Mem alloc failed for size %d\n", __func__, size);
 	}
 	mutex_unlock(&spi_drv->mem_lock);
 	return ptr;
@@ -1442,6 +1441,30 @@ err:
 	return ret;
 }
 
+static int btspi_validate_memory(struct btspi_priv *spi_drv)
+{
+	if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+		if (!spi_drv->mem_mngr.tx_payload || !spi_drv->mem_mngr.rx_payload ||
+			!spi_drv->mem_mngr.rx_cmd_buf || !spi_drv->mem_mngr.single_byte_cmd_buf ||
+			!spi_drv->mem_mngr.len_rx_buf || !spi_drv->mem_mngr.len_tx_buf) {
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError Failed to allocate memory for V2\n", __func__);
+			return -ENOMEM;
+		}
+	} else {
+		if (!spi_drv->mem_mngr.tx_payload || !spi_drv->mem_mngr.rx_payload ||
+			!spi_drv->mem_mngr.rx_cmd_buf || !spi_drv->mem_mngr.single_byte_cmd_buf ||
+			!spi_drv->mem_mngr.len_rx_buf || !spi_drv->mem_mngr.len_tx_buf ||
+			!spi_drv->mem_mngr.nop_cmd_buf || !spi_drv->mem_mngr.notifier_one ||
+			!spi_drv->mem_mngr.notifier_two || !spi_drv->mem_mngr.register_tx_buf ||
+			!spi_drv->mem_mngr.register_rx_buf || !spi_drv->mem_mngr.clen_notifier_one ||
+			!spi_drv->mem_mngr.clen_notifier_two) {
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError Failed to allocate memory for V1\n", __func__);
+			return -ENOMEM;
+		}
+	}
+	return 0;
+}
+
 static int btspi_read_v2_crf(struct btspi_priv *spi_drv)
 {
 	struct spi_transfer *xfer;
@@ -1547,8 +1570,7 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 #endif
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv, "%s:BtSpiError context info read failed\n",__func__);
-		btspi_kfree(spi_drv, (void **)&txbuf);
-		btspi_kfree(spi_drv, (void **)&rxbuf);
+		/* NOTE: txbuf and rxbuf are managed buffers from mem_mngr, don't free them here */
 		return ret;
 	}
 	BTSPI_DBG(spi_drv, "%s: calling single transfer\n",__func__);
@@ -2348,8 +2370,9 @@ static int btspi_open(struct inode *inode, struct file *filp)
 		BTSPI_ERR(spi_drv, "%s BtSpiError spi open without release\n", __func__);
 		ret = -EBUSY;
 		goto end;
- 	}
-	ret = btspi_allocate_memory(spi_drv);
+        }
+	
+        ret = btspi_allocate_memory(spi_drv);
 	if (ret < 0) {
 		goto end;
 	}
@@ -2366,9 +2389,9 @@ static int btspi_open(struct inode *inode, struct file *filp)
 	spi_drv->read_pending = false;
 	if (!spi_drv->client_init) {
 		spi_drv->client_state = ASLEEP;
-		ret = btspi_controller_init(spi_drv);
-		if (ret < 0) {
-			BTSPI_ERR(spi_drv, "%s:BtSpiError btspi_controller_init failed\n", __func__);
+		if ((ret = btspi_controller_init(spi_drv)) < 0 ||
+			(ret = btspi_validate_memory(spi_drv)) < 0) {
+			BTSPI_ERR(spi_drv, "%s:BtSpiError controller init failed\n", __func__);
 			btspi_kfree(spi_drv, (void **)&spi_drv->client_irq_buf);
 			disable_irq(spi_drv->irq);
 			spi_drv->client_init = false;
@@ -2478,9 +2501,14 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 #endif
 		btspi_send_byte_cmd(spi_drv, PROTOCOL_SWITCH_CMD_BYTE);
 		if (wait_event_interruptible_timeout(spi_drv->sync_wait,
-			spi_drv->context_sync_ongoing == false, msecs_to_jiffies(XFER_PROT_VER_CHANGE)) <= 0) {
+			!spi_drv->context_sync_ongoing, msecs_to_jiffies(XFER_PROT_VER_CHANGE)) <= 0) {
 			BTSPI_ERR(spi_drv, "%s:SpiCnssError err timeout for sync_wait\n",__func__);
 			return -ETIMEDOUT;
+		}
+
+		if (btspi_validate_memory(spi_drv) < 0) {
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError memory validation failed after context sync\n",__func__);
+			return -ENOMEM;
 		}
 		BTSPI_ERR(spi_drv, "%s: protocol context switch completed, returning len = %ld\n", __func__, len);
 #ifdef CONFIG_SLEEP
@@ -2594,9 +2622,10 @@ static ssize_t btspi_read(struct file *filp, char __user *buf, size_t count, lof
 
 	if (!usr->rdata_len) {
 		atomic_dec(&usr->rx_avail);
+		btspi_kfree(spi_drv, (void **)&usr->rskb->data_buf);
 		kfree(usr->rskb);
-		usr->rskb = NULL;
 		usr->rdata = NULL;
+		usr->rskb = NULL;
 	}
 	ret = (ret < 0) ? ret : use;
 
@@ -2681,6 +2710,22 @@ static int btspi_release(struct inode *inode, struct file *filp)
 		usleep_range(500000, 1000000);
 	}
 	BTSPI_ERR(spi_drv, "%s: Before fifo size = %d\n",__func__, kfifo_len(&usr->user_fifo));
+	
+	/* Drain FIFO and free any remaining data buffers to prevent memory leaks */
+	{
+		struct spi_client_request cp;
+		int drained_count = 0;
+		while (kfifo_get(&usr->user_fifo, &cp)) {
+			if (cp.data_buf) {
+				btspi_kfree(spi_drv, (void **)&cp.data_buf);
+				drained_count++;
+			}
+		}
+		if (drained_count > 0) {
+			BTSPI_ERR(spi_drv, "%s: Drained %d data buffers from FIFO to prevent leaks\n", __func__, drained_count);
+		}
+	}
+	
 	kfifo_free(&usr->user_fifo);
 	BTSPI_ERR(spi_drv, "%s: After fifo size = %d\n",__func__, kfifo_len(&usr->user_fifo));
 
@@ -2732,6 +2777,10 @@ static int btspi_release(struct inode *inode, struct file *filp)
 		//spi_drv->client.HBUF_LEN = 0;
 		spi_drv->is_btspi_log_disabled = false;
 		atomic_set(&usr->rx_avail, 0);
+		if (usr->rskb) {
+			btspi_kfree(spi_drv, (void **)&usr->rskb->data_buf);
+			kfree(usr->rskb);
+		}
 		usr->rskb = NULL;
 		usr->rdata_len = 0;
 		usr->rdata = NULL;
