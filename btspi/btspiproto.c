@@ -1849,14 +1849,28 @@ static bool btspi_resolve_suspend_state(struct btspi_priv *spi_drv)
 		 */
 		if (spi_drv->usr_cnt > 0 && spi_drv->client_init) {
 			/*
-			 * Try to clear the suspend state - this handles the case where
-			 * resume completion was missed or failed
+			 * CRITICAL FIX: Wait for btspi_resume to execute before clearing suspend state
+			 * This prevents the race where we clear the flag before actual resume happens
 			 */
-			BTSPI_INFO(spi_drv, "%s: Attempting to clear stuck suspend state\n", __func__);
+			BTSPI_INFO(spi_drv, "%s: waiting for btspi_resume to wakeup\n", __func__);
+			
+			/* Wait for btspi_resume to execute and clear the flag */
+			if (wait_for_completion_timeout(&spi_drv->resume_wait, msecs_to_jiffies(250)) > 0) {
+				BTSPI_INFO(spi_drv, "%s: Resume completed successfully\n", __func__);
+				return true;
+			}
+			
+			/* If timeout occurred, check if resume has already cleared the flag */
+			if (atomic_read(&spi_drv->check_resume_wait) == FALSE) {
+				BTSPI_INFO(spi_drv, "%s: Resume already cleared suspend state\n", __func__);
+				return true;
+			}
+			
+			/* If still in suspend after waiting, then clear it as stuck state */
 			if (atomic_cmpxchg(&spi_drv->check_resume_wait, TRUE, FALSE) == TRUE) {
 				/* Successfully cleared - complete any waiting resume */
 				complete(&spi_drv->resume_wait);
-				BTSPI_INFO(spi_drv, "%s: Successfully cleared stuck suspend state\n", __func__);
+				BTSPI_INFO(spi_drv, "%s: Successfully cleared stuck suspend state after timeout\n", __func__);
 				return true;
 			}
 		}
@@ -1904,6 +1918,46 @@ static void btspi_check_suspend_timeout(struct btspi_priv *spi_drv)
 		}
 	}
 }
+
+/**
+ * btspi_pm_runtime_get_sync_with_retry: PM runtime get sync with retry logic
+ * @spi_drv: pointer to main btspi struct
+ * return: zero on success, negative error code on failure
+ */
+#ifdef CONFIG_SLEEP
+static int btspi_pm_runtime_get_sync_with_retry(struct btspi_priv *spi_drv)
+{
+	int ret;
+	int retry_count = 0;
+	unsigned long timeout = jiffies + msecs_to_jiffies(250); /* 250ms total timeout */
+	
+	do {
+		ret = pm_runtime_get_sync(spi_drv->dev);
+		
+		if (ret >= 0) {
+			break; /* Success */
+		}
+		if (ret == -EACCES && time_before(jiffies, timeout)) {
+			/* System in suspend/resume transition, exponential backoff */
+			int delay = min(10 << retry_count, 50); /* 10, 20, 40, 50ms max */
+			BTSPI_DBG(spi_drv, "%s: PM transition, retry %d after %dms\n", 
+				  __func__, retry_count + 1, delay);
+			msleep(delay);
+			retry_count++;
+		} else {
+			/* Timeout or other error */
+			break;
+		}
+	} while (time_before(jiffies, timeout));
+	
+	if (ret < 0) {
+		BTSPI_ERR(spi_drv, "%s:BtSpiError pm_runtime_get_sync failed %d after %d retries\n", 
+			  __func__, ret, retry_count);
+	}
+	
+	return ret;
+}
+#endif
 
 /**
  * btspi_handle_work: BH processing of IRQ
@@ -2006,10 +2060,9 @@ process_critical:
 	 * Always acquire our own reference; do not rely on the writer's PM ref.
 	 * Performed UNDER irq_lock to prevent races with Writer thread decisions.
 	 */
-	ret = pm_runtime_get_sync(spi_drv->dev);
+	ret = btspi_pm_runtime_get_sync_with_retry(spi_drv);
 
 	if (ret < 0) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiError pm_runtime_get_sync failed %d\n", __func__, ret);
 		pm_runtime_put_noidle(spi_drv->dev);
 		/* Set context_read_pending to false BEFORE releasing lock */
 		spi_drv->context_read_pending = false;
