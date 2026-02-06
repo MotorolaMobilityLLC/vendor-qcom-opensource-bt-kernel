@@ -39,8 +39,8 @@
 #define SPI_PROTOCOL_VERSION_V1 0x01
 u32 slave_config = 0x05000000;
 int user_id = 0xFFFF;
-bool protocol_switch_request = false;
-bool notify_proto_switch_pending = false;
+atomic_t protocol_switch_request = ATOMIC_INIT(0);
+atomic_t notify_proto_switch_pending = ATOMIC_INIT(0);
 struct spi_cnss_user *switch_usr;
 
 /* Global memory regions for DDR dumps */
@@ -1602,7 +1602,7 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 	struct spi_transfer *xfer;
 #endif
 	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
-	if (is_irq && !protocol_switch_request) {
+	if (is_irq && !atomic_read(&protocol_switch_request)) {
 		mutex_lock(&spi_drv->read_lock);
 		if (spi_drv->client_state == CLIENT_WAKEUP ||
 			spi_drv->client_state == ASLEEP) {
@@ -1640,11 +1640,11 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 		u8 *txbuf,*rxbuf, cmd = 0;
 		u32 addr = 0;
 		u8 index =0;
-		if (is_irq && protocol_switch_request)  {
+		if (is_irq && atomic_read(&protocol_switch_request))  {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError protocol_switch_request\n",__func__);
-			protocol_switch_request = false;
-			notify_proto_switch_pending = true;
-			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError setting proto switch req to false = %d\n",__func__, protocol_switch_request);
+			atomic_set(&protocol_switch_request, 0);
+			atomic_set(&notify_proto_switch_pending, 1);
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError setting proto switch req to false = %d\n",__func__, atomic_read(&protocol_switch_request));
 		}
 		if (spi_drv->mem_mngr.rx_cmd_buf == NULL ||
 			spi_drv->mem_mngr.rx_payload == NULL) {
@@ -1723,8 +1723,8 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError calling context info read again\n",__func__);
 			ret = spi_cnss_read_context_info(spi_drv, true);
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError calling context info read again returned\n",__func__);
-			if (notify_proto_switch_pending) {
-				notify_proto_switch_pending = false;
+			if (atomic_read(&notify_proto_switch_pending)) {
+				atomic_set(&notify_proto_switch_pending, 0);
 				complete(&spi_drv->sync_wait);
 				//spi_cnss_notify_data_avail(switch_usr)
 			}
@@ -2460,7 +2460,7 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 			return ret;
 		}
 		switch_usr = usr;
-		protocol_switch_request = true;
+		atomic_set(&protocol_switch_request, 1);
 		reinit_completion(&spi_drv->sync_wait);
 
 #ifdef CONFIG_SLEEP
