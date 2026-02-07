@@ -1969,6 +1969,8 @@ static void btspi_handle_work(struct kthread_work *work)
 	struct btspi_priv *spi_drv = container_of(work, struct btspi_priv, bh_work);
 	int ret;
 	bool none_scheduled = true;
+	bool writer_active = false;
+	bool need_pm_ref = false;
 
 	BTSPI_INFO(spi_drv, "%s\n",__func__);
 
@@ -2052,32 +2054,38 @@ process_critical:
 	}
 
 	spi_drv->context_read_pending = true;
-	bool writer_active = spi_drv->wait_to_notify;
+	writer_active = spi_drv->wait_to_notify;
+
+	/* DEADLOCK FIX: Determine if we need PM reference without calling PM functions under lock */
+	need_pm_ref = (spi_drv->usr_cnt > 0 && spi_drv->client_init);
+
+	mutex_unlock(&spi_drv->irq_lock);
 
 #ifdef CONFIG_SLEEP
 	/*
-	 * Hold a runtime PM reference while we service this IRQ bottom half.
-	 * Always acquire our own reference; do not rely on the writer's PM ref.
-	 * Performed UNDER irq_lock to prevent races with Writer thread decisions.
+	 * DEADLOCK FIX: Acquire PM reference OUTSIDE of irq_lock to prevent deadlock
+	 * with btspi_runtime_suspend() which also tries to acquire irq_lock
 	 */
-	ret = btspi_pm_runtime_get_sync_with_retry(spi_drv);
+	if (need_pm_ref) {
+		ret = btspi_pm_runtime_get_sync_with_retry(spi_drv);
 
-	if (ret < 0) {
-		pm_runtime_put_noidle(spi_drv->dev);
-		/* Set context_read_pending to false BEFORE releasing lock */
-		spi_drv->context_read_pending = false;
-		mutex_unlock(&spi_drv->irq_lock);
-		/* Reschedule timer even on PM error to retry later */
+		if (ret < 0) {
+			pm_runtime_put_noidle(spi_drv->dev);
+			/* Set context_read_pending to false */
+			mutex_lock(&spi_drv->irq_lock);
+			spi_drv->context_read_pending = false;
+			mutex_unlock(&spi_drv->irq_lock);
+			/* Reschedule timer even on PM error to retry later */
 #ifdef CONFIG_AGGRESSIVE_SLEEP
-		if (spi_drv->sleep_enabled) {
-			mod_timer(&spi_drv->client_sleep_timer,
-					  jiffies + msecs_to_jiffies(CLIENT_WAKE_TIME_OUT));
-		}
+			if (spi_drv->sleep_enabled) {
+				mod_timer(&spi_drv->client_sleep_timer,
+						  jiffies + msecs_to_jiffies(CLIENT_WAKE_TIME_OUT));
+			}
 #endif
-		return;
+			return;
+		}
 	}
 #endif
-	mutex_unlock(&spi_drv->irq_lock);
 
 	/*
 	 * If system suspend is in progress, do NOT bail out early.
@@ -3193,8 +3201,18 @@ static int btspi_runtime_suspend(struct device *dev)
 		return -EBUSY;
 	}
 
-	mutex_lock(&spi_drv->irq_lock);
-	mutex_lock(&spi_drv->sleep_lock);
+	/* DEADLOCK FIX: Use trylock to avoid deadlock with IRQ bottom half */
+	if (!mutex_trylock(&spi_drv->irq_lock)) {
+		BTSPI_DBG(spi_drv, "%s: irq_lock busy, deferring suspend\n", __func__);
+		return -EBUSY;  /* Defer suspend to avoid deadlock */
+	}
+
+	if (!mutex_trylock(&spi_drv->sleep_lock)) {
+		BTSPI_DBG(spi_drv, "%s: sleep_lock busy, deferring suspend\n", __func__);
+		mutex_unlock(&spi_drv->irq_lock);
+		return -EBUSY;  /* Defer suspend to avoid deadlock */
+	}
+
 	ret = __btspi_suspend_common(spi_drv);
 	BTSPI_ERR(spi_drv, "%s PID=%d\n", __func__, current->pid);
 	mutex_unlock(&spi_drv->sleep_lock);
