@@ -48,6 +48,7 @@ void* btspi_kzalloc(struct btspi_priv *spi_drv, int size);
 void btspi_kfree(struct btspi_priv *spi_drv, void **ptr);
 
 static void btspi_wakeup_sequence(struct btspi_priv *spi_drv);
+static int btspi_read_base_context_info(struct btspi_priv *spi_drv);
 
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 static int btspi_send_byte_cmd(struct btspi_priv *spi_drv, int cmd);
@@ -362,7 +363,11 @@ static int btspi_soft_reset(struct btspi_priv *spi_drv)
 	struct spi_transfer *xfer;
 	int ret;
 	u32 addr, val = 0;
-
+	ret = btspi_read_base_context_info(spi_drv);
+	if (ret < 0) {
+		BTSPI_ERR(spi_drv, "%s: Context base info read failed, ret = %d\n", __func__, ret);
+		return ret;
+	}
 	BTSPI_DBG(spi_drv, "%s", __func__);
 	u8 *soft_reset_buf = btspi_kzalloc(spi_drv, IRQ_WRITE_SIZE);
 
@@ -1605,6 +1610,8 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 			spi_drv->client.HBUF_BASE_ADDR =  spi_drv->client.HBUF_LEN_ADDR + REGISTER_LEN;
 			// as per spec this will be BUFF_POINTER + 0x80
 			spi_drv->client.CBUF_BASE_ADDR =  spi_drv->client.buffer_pointer + SPI_V2_CBUF_BASE_ADDR_OFFSET;
+			index += 4;
+			spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
 		} else {
 			index += 4;
 			spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
@@ -2526,7 +2533,19 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 		/* Track TX activity for suspend decisions */
 		spi_drv->last_tx_time = jiffies;
 	} else if (user_req->cmd == SRESET) {
+		BTSPI_ERR(spi_drv, "%s: BTSPIERROR Triggering Soft Reset\n", __func__);
+#ifdef CONFIG_SLEEP
+		ret = pm_runtime_get_sync(spi_drv->dev);
+		if (ret < 0) {
+			BTSPI_ERR(spi_drv, "%s:BtSpiError Err pm get sync, with err = %d\n",__func__,ret);
+			pm_runtime_put_noidle(spi_drv->dev);
+			pm_runtime_set_suspended(spi_drv->dev);
+			return ret;
+		}
+#endif
 		ret = btspi_soft_reset(spi_drv);
+		if (ret >= 0)
+				ret = len;
 		goto end;
 	} else if (user_req->cmd == BTSPI_CONTEXT_SYNC) {
 		if (spi_drv->spi_protocol_ver > SPI_PROTOCOL_V1) {
