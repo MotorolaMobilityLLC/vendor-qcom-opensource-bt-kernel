@@ -1879,45 +1879,6 @@ static bool btspi_resolve_suspend_state(struct btspi_priv *spi_drv)
 	return true; /* Not in suspend state */
 }
 
-/**
- * btspi_check_suspend_timeout: Check for and recover from stuck suspend state
- * @spi_drv: pointer to main btspi struct
- */
-static void btspi_check_suspend_timeout(struct btspi_priv *spi_drv)
-{
-	static unsigned long last_suspend_time = 0;
-	static int suspend_timeout_count = 0;
-
-	if (atomic_read(&spi_drv->check_resume_wait) == TRUE) {
-		if (last_suspend_time == 0) {
-			last_suspend_time = jiffies;
-			suspend_timeout_count = 0;
-		} else if (time_after(jiffies, last_suspend_time + msecs_to_jiffies(200))) {
-			/* Stuck in suspend for 200ms - this is abnormal */
-			suspend_timeout_count++;
-			BTSPI_ERR(spi_drv, "%s: Suspend state timeout #%d - forcing recovery\n",
-				  __func__, suspend_timeout_count);
-
-			/* Force clear the suspend state */
-			atomic_set(&spi_drv->check_resume_wait, FALSE);
-			complete(&spi_drv->resume_wait);
-			last_suspend_time = 0;
-
-			/* If this keeps happening, there's a deeper issue */
-			if (suspend_timeout_count > 5) {
-				BTSPI_ERR(spi_drv, "%s: Multiple suspend timeout recoveries - system may be unstable\n",
-					  __func__);
-				suspend_timeout_count = 0; /* Reset to avoid spam */
-			}
-		}
-	} else {
-		/* Not in suspend - reset tracking */
-		if (last_suspend_time != 0) {
-			last_suspend_time = 0;
-			suspend_timeout_count = 0;
-		}
-	}
-}
 
 /**
  * btspi_pm_runtime_get_sync_with_retry: PM runtime get sync with retry logic
@@ -1978,8 +1939,6 @@ static void btspi_handle_work(struct kthread_work *work)
 	smp_rmb();
 	mutex_lock(&spi_drv->irq_lock);
 
-	/* Check for and resolve stuck suspend state */
-	btspi_check_suspend_timeout(spi_drv);
 
 	/* Check and resolve suspend state */
 	if (!btspi_resolve_suspend_state(spi_drv)) {
