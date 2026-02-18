@@ -216,9 +216,9 @@ static void btspi_parse_and_enqueue(struct btspi_priv *spi_drv, u8 *rx_buf, int 
 	}
 	usr = &spi_drv->user[1];
 	ret = kfifo_put(&usr->user_fifo, cp);
-	if (ret == 0/*kfifo_len(&usr.user_fifo) == MAX_CLIENT_PKTS*/) {
-		BTSPI_ERR(spi_drv,"%s: fifo is full\n",__func__);
-		usr->fifo_full = true;
+	if (ret == 0) {
+		BTSPI_ERR(spi_drv, "%s: fifo is full\n", __func__);
+		btspi_kfree(spi_drv, (void **)&cp.data_buf);
 		return;
 	}
 	BTSPI_DBG(spi_drv, "%s: notify data available\n",__func__);
@@ -298,14 +298,13 @@ void* btspi_kzalloc(struct btspi_priv *spi_drv, int size)
 {
 	void *ptr = NULL;
 	mutex_lock(&spi_drv->mem_lock);
-	BTSPI_DBG(spi_drv,"%s: requesting size = %d\n",__func__, size);
 	ptr = kzalloc(size, GFP_ATOMIC);
 	if (ptr) {
 		atomic_inc(&spi_drv->spi_alloc_cnt);
 		BTSPI_DBG(spi_drv,"%s: Allocated Total buffers now : %d Current pointer:%p allocated size:%d\n", __func__, atomic_read(&spi_drv->spi_alloc_cnt), ptr,size);
 	}
 	else {
-		BTSPI_ERR(spi_drv,"%s: Mem alloc failed \n", __func__);
+		BTSPI_ERR(spi_drv,"%s: Mem alloc failed for size %d\n", __func__, size);
 	}
 	mutex_unlock(&spi_drv->mem_lock);
 	return ptr;
@@ -1442,6 +1441,30 @@ err:
 	return ret;
 }
 
+static int btspi_validate_memory(struct btspi_priv *spi_drv)
+{
+	if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+		if (!spi_drv->mem_mngr.tx_payload || !spi_drv->mem_mngr.rx_payload ||
+			!spi_drv->mem_mngr.rx_cmd_buf || !spi_drv->mem_mngr.single_byte_cmd_buf ||
+			!spi_drv->mem_mngr.len_rx_buf || !spi_drv->mem_mngr.len_tx_buf) {
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError Failed to allocate memory for V2\n", __func__);
+			return -ENOMEM;
+		}
+	} else {
+		if (!spi_drv->mem_mngr.tx_payload || !spi_drv->mem_mngr.rx_payload ||
+			!spi_drv->mem_mngr.rx_cmd_buf || !spi_drv->mem_mngr.single_byte_cmd_buf ||
+			!spi_drv->mem_mngr.len_rx_buf || !spi_drv->mem_mngr.len_tx_buf ||
+			!spi_drv->mem_mngr.nop_cmd_buf || !spi_drv->mem_mngr.notifier_one ||
+			!spi_drv->mem_mngr.notifier_two || !spi_drv->mem_mngr.register_tx_buf ||
+			!spi_drv->mem_mngr.register_rx_buf || !spi_drv->mem_mngr.clen_notifier_one ||
+			!spi_drv->mem_mngr.clen_notifier_two) {
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError Failed to allocate memory for V1\n", __func__);
+			return -ENOMEM;
+		}
+	}
+	return 0;
+}
+
 static int btspi_read_v2_crf(struct btspi_priv *spi_drv)
 {
 	struct spi_transfer *xfer;
@@ -1547,8 +1570,7 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 #endif
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv, "%s:BtSpiError context info read failed\n",__func__);
-		btspi_kfree(spi_drv, (void **)&txbuf);
-		btspi_kfree(spi_drv, (void **)&rxbuf);
+		/* NOTE: txbuf and rxbuf are managed buffers from mem_mngr, don't free them here */
 		return ret;
 	}
 	BTSPI_DBG(spi_drv, "%s: calling single transfer\n",__func__);
@@ -1725,7 +1747,7 @@ static int __btspi_suspend_common(struct btspi_priv *spi_drv)
 	 * The state might be stale or incorrect. Always verify with btspi_client_sleep()
 	 * which checks the actual hardware and system conditions.
 	 */
-	if (spi_drv->client_state == RESET) {
+	if (spi_drv->client_state == RESET || spi_drv->client_state == ASLEEP) {
 		return 0;
 	}
 
@@ -1763,7 +1785,7 @@ void btspi_sleep_timeout_handler(struct timer_list *t)
 	if (spi_drv->context_read_pending || spi_drv->read_pending || gpio_get_value(spi_drv->gpio) ||
 		spi_drv->client_state == ASLEEP || spi_drv->write_pending ||
 		timer_pending(&spi_drv->client_sleep_timer) || spi_drv->client_state == RESET) {
-		BTSPI_ERR(spi_drv, "%s: Pending Tasks. Ignore sleep cmd\n",__func__);
+		BTSPI_ERR(spi_drv, "%s: Pending Tasks or already in sleep Ignore sleep cmd\n",__func__);
 		return;
 	}
 
@@ -1827,14 +1849,28 @@ static bool btspi_resolve_suspend_state(struct btspi_priv *spi_drv)
 		 */
 		if (spi_drv->usr_cnt > 0 && spi_drv->client_init) {
 			/*
-			 * Try to clear the suspend state - this handles the case where
-			 * resume completion was missed or failed
+			 * CRITICAL FIX: Wait for btspi_resume to execute before clearing suspend state
+			 * This prevents the race where we clear the flag before actual resume happens
 			 */
-			BTSPI_INFO(spi_drv, "%s: Attempting to clear stuck suspend state\n", __func__);
+			BTSPI_INFO(spi_drv, "%s: waiting for btspi_resume to wakeup\n", __func__);
+			
+			/* Wait for btspi_resume to execute and clear the flag */
+			if (wait_for_completion_timeout(&spi_drv->resume_wait, msecs_to_jiffies(250)) > 0) {
+				BTSPI_INFO(spi_drv, "%s: Resume completed successfully\n", __func__);
+				return true;
+			}
+			
+			/* If timeout occurred, check if resume has already cleared the flag */
+			if (atomic_read(&spi_drv->check_resume_wait) == FALSE) {
+				BTSPI_INFO(spi_drv, "%s: Resume already cleared suspend state\n", __func__);
+				return true;
+			}
+			
+			/* If still in suspend after waiting, then clear it as stuck state */
 			if (atomic_cmpxchg(&spi_drv->check_resume_wait, TRUE, FALSE) == TRUE) {
 				/* Successfully cleared - complete any waiting resume */
 				complete(&spi_drv->resume_wait);
-				BTSPI_INFO(spi_drv, "%s: Successfully cleared stuck suspend state\n", __func__);
+				BTSPI_INFO(spi_drv, "%s: Successfully cleared stuck suspend state after timeout\n", __func__);
 				return true;
 			}
 		}
@@ -1843,45 +1879,46 @@ static bool btspi_resolve_suspend_state(struct btspi_priv *spi_drv)
 	return true; /* Not in suspend state */
 }
 
+
 /**
- * btspi_check_suspend_timeout: Check for and recover from stuck suspend state
+ * btspi_pm_runtime_get_sync_with_retry: PM runtime get sync with retry logic
  * @spi_drv: pointer to main btspi struct
+ * return: zero on success, negative error code on failure
  */
-static void btspi_check_suspend_timeout(struct btspi_priv *spi_drv)
+#ifdef CONFIG_SLEEP
+static int btspi_pm_runtime_get_sync_with_retry(struct btspi_priv *spi_drv)
 {
-	static unsigned long last_suspend_time = 0;
-	static int suspend_timeout_count = 0;
-
-	if (atomic_read(&spi_drv->check_resume_wait) == TRUE) {
-		if (last_suspend_time == 0) {
-			last_suspend_time = jiffies;
-			suspend_timeout_count = 0;
-		} else if (time_after(jiffies, last_suspend_time + msecs_to_jiffies(200))) {
-			/* Stuck in suspend for 200ms - this is abnormal */
-			suspend_timeout_count++;
-			BTSPI_ERR(spi_drv, "%s: Suspend state timeout #%d - forcing recovery\n",
-				  __func__, suspend_timeout_count);
-
-			/* Force clear the suspend state */
-			atomic_set(&spi_drv->check_resume_wait, FALSE);
-			complete(&spi_drv->resume_wait);
-			last_suspend_time = 0;
-
-			/* If this keeps happening, there's a deeper issue */
-			if (suspend_timeout_count > 5) {
-				BTSPI_ERR(spi_drv, "%s: Multiple suspend timeout recoveries - system may be unstable\n",
-					  __func__);
-				suspend_timeout_count = 0; /* Reset to avoid spam */
-			}
+	int ret;
+	int retry_count = 0;
+	unsigned long timeout = jiffies + msecs_to_jiffies(250); /* 250ms total timeout */
+	
+	do {
+		ret = pm_runtime_get_sync(spi_drv->dev);
+		
+		if (ret >= 0) {
+			break; /* Success */
 		}
-	} else {
-		/* Not in suspend - reset tracking */
-		if (last_suspend_time != 0) {
-			last_suspend_time = 0;
-			suspend_timeout_count = 0;
+		if (ret == -EACCES && time_before(jiffies, timeout)) {
+			/* System in suspend/resume transition, exponential backoff */
+			int delay = min(10 << retry_count, 50); /* 10, 20, 40, 50ms max */
+			BTSPI_DBG(spi_drv, "%s: PM transition, retry %d after %dms\n", 
+				  __func__, retry_count + 1, delay);
+			msleep(delay);
+			retry_count++;
+		} else {
+			/* Timeout or other error */
+			break;
 		}
+	} while (time_before(jiffies, timeout));
+	
+	if (ret < 0) {
+		BTSPI_ERR(spi_drv, "%s:BtSpiError pm_runtime_get_sync failed %d after %d retries\n", 
+			  __func__, ret, retry_count);
 	}
+	
+	return ret;
 }
+#endif
 
 /**
  * btspi_handle_work: BH processing of IRQ
@@ -1893,6 +1930,8 @@ static void btspi_handle_work(struct kthread_work *work)
 	struct btspi_priv *spi_drv = container_of(work, struct btspi_priv, bh_work);
 	int ret;
 	bool none_scheduled = true;
+	bool writer_active = false;
+	bool need_pm_ref = false;
 
 	BTSPI_INFO(spi_drv, "%s\n",__func__);
 
@@ -1900,8 +1939,6 @@ static void btspi_handle_work(struct kthread_work *work)
 	smp_rmb();
 	mutex_lock(&spi_drv->irq_lock);
 
-	/* Check for and resolve stuck suspend state */
-	btspi_check_suspend_timeout(spi_drv);
 
 	/* Check and resolve suspend state */
 	if (!btspi_resolve_suspend_state(spi_drv)) {
@@ -1976,33 +2013,38 @@ process_critical:
 	}
 
 	spi_drv->context_read_pending = true;
-	bool writer_active = spi_drv->wait_to_notify;
+	writer_active = spi_drv->wait_to_notify;
+
+	/* DEADLOCK FIX: Determine if we need PM reference without calling PM functions under lock */
+	need_pm_ref = (spi_drv->usr_cnt > 0 && spi_drv->client_init);
+
+	mutex_unlock(&spi_drv->irq_lock);
 
 #ifdef CONFIG_SLEEP
 	/*
-	 * Hold a runtime PM reference while we service this IRQ bottom half.
-	 * Always acquire our own reference; do not rely on the writer's PM ref.
-	 * Performed UNDER irq_lock to prevent races with Writer thread decisions.
+	 * DEADLOCK FIX: Acquire PM reference OUTSIDE of irq_lock to prevent deadlock
+	 * with btspi_runtime_suspend() which also tries to acquire irq_lock
 	 */
-	ret = pm_runtime_get_sync(spi_drv->dev);
+	if (need_pm_ref) {
+		ret = btspi_pm_runtime_get_sync_with_retry(spi_drv);
 
-	if (ret < 0) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiError pm_runtime_get_sync failed %d\n", __func__, ret);
-		pm_runtime_put_noidle(spi_drv->dev);
-		/* Set context_read_pending to false BEFORE releasing lock */
-		spi_drv->context_read_pending = false;
-		mutex_unlock(&spi_drv->irq_lock);
-		/* Reschedule timer even on PM error to retry later */
+		if (ret < 0) {
+			pm_runtime_put_noidle(spi_drv->dev);
+			/* Set context_read_pending to false */
+			mutex_lock(&spi_drv->irq_lock);
+			spi_drv->context_read_pending = false;
+			mutex_unlock(&spi_drv->irq_lock);
+			/* Reschedule timer even on PM error to retry later */
 #ifdef CONFIG_AGGRESSIVE_SLEEP
-		if (spi_drv->sleep_enabled) {
-			mod_timer(&spi_drv->client_sleep_timer,
-					  jiffies + msecs_to_jiffies(CLIENT_WAKE_TIME_OUT));
-		}
+			if (spi_drv->sleep_enabled) {
+				mod_timer(&spi_drv->client_sleep_timer,
+						  jiffies + msecs_to_jiffies(CLIENT_WAKE_TIME_OUT));
+			}
 #endif
-		return;
+			return;
+		}
 	}
 #endif
-	mutex_unlock(&spi_drv->irq_lock);
 
 	/*
 	 * If system suspend is in progress, do NOT bail out early.
@@ -2348,8 +2390,9 @@ static int btspi_open(struct inode *inode, struct file *filp)
 		BTSPI_ERR(spi_drv, "%s BtSpiError spi open without release\n", __func__);
 		ret = -EBUSY;
 		goto end;
- 	}
-	ret = btspi_allocate_memory(spi_drv);
+        }
+	
+        ret = btspi_allocate_memory(spi_drv);
 	if (ret < 0) {
 		goto end;
 	}
@@ -2366,9 +2409,9 @@ static int btspi_open(struct inode *inode, struct file *filp)
 	spi_drv->read_pending = false;
 	if (!spi_drv->client_init) {
 		spi_drv->client_state = ASLEEP;
-		ret = btspi_controller_init(spi_drv);
-		if (ret < 0) {
-			BTSPI_ERR(spi_drv, "%s:BtSpiError btspi_controller_init failed\n", __func__);
+		if ((ret = btspi_controller_init(spi_drv)) < 0 ||
+			(ret = btspi_validate_memory(spi_drv)) < 0) {
+			BTSPI_ERR(spi_drv, "%s:BtSpiError controller init failed\n", __func__);
 			btspi_kfree(spi_drv, (void **)&spi_drv->client_irq_buf);
 			disable_irq(spi_drv->irq);
 			spi_drv->client_init = false;
@@ -2478,9 +2521,14 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 #endif
 		btspi_send_byte_cmd(spi_drv, PROTOCOL_SWITCH_CMD_BYTE);
 		if (wait_event_interruptible_timeout(spi_drv->sync_wait,
-			spi_drv->context_sync_ongoing == false, msecs_to_jiffies(XFER_PROT_VER_CHANGE)) <= 0) {
+			!spi_drv->context_sync_ongoing, msecs_to_jiffies(XFER_PROT_VER_CHANGE)) <= 0) {
 			BTSPI_ERR(spi_drv, "%s:SpiCnssError err timeout for sync_wait\n",__func__);
 			return -ETIMEDOUT;
+		}
+
+		if (btspi_validate_memory(spi_drv) < 0) {
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError memory validation failed after context sync\n",__func__);
+			return -ENOMEM;
 		}
 		BTSPI_ERR(spi_drv, "%s: protocol context switch completed, returning len = %ld\n", __func__, len);
 #ifdef CONFIG_SLEEP
@@ -2594,9 +2642,10 @@ static ssize_t btspi_read(struct file *filp, char __user *buf, size_t count, lof
 
 	if (!usr->rdata_len) {
 		atomic_dec(&usr->rx_avail);
+		btspi_kfree(spi_drv, (void **)&usr->rskb->data_buf);
 		kfree(usr->rskb);
-		usr->rskb = NULL;
 		usr->rdata = NULL;
+		usr->rskb = NULL;
 	}
 	ret = (ret < 0) ? ret : use;
 
@@ -2681,6 +2730,22 @@ static int btspi_release(struct inode *inode, struct file *filp)
 		usleep_range(500000, 1000000);
 	}
 	BTSPI_ERR(spi_drv, "%s: Before fifo size = %d\n",__func__, kfifo_len(&usr->user_fifo));
+	
+	/* Drain FIFO and free any remaining data buffers to prevent memory leaks */
+	{
+		struct spi_client_request cp;
+		int drained_count = 0;
+		while (kfifo_get(&usr->user_fifo, &cp)) {
+			if (cp.data_buf) {
+				btspi_kfree(spi_drv, (void **)&cp.data_buf);
+				drained_count++;
+			}
+		}
+		if (drained_count > 0) {
+			BTSPI_ERR(spi_drv, "%s: Drained %d data buffers from FIFO to prevent leaks\n", __func__, drained_count);
+		}
+	}
+	
 	kfifo_free(&usr->user_fifo);
 	BTSPI_ERR(spi_drv, "%s: After fifo size = %d\n",__func__, kfifo_len(&usr->user_fifo));
 
@@ -2732,6 +2797,10 @@ static int btspi_release(struct inode *inode, struct file *filp)
 		//spi_drv->client.HBUF_LEN = 0;
 		spi_drv->is_btspi_log_disabled = false;
 		atomic_set(&usr->rx_avail, 0);
+		if (usr->rskb) {
+			btspi_kfree(spi_drv, (void **)&usr->rskb->data_buf);
+			kfree(usr->rskb);
+		}
 		usr->rskb = NULL;
 		usr->rdata_len = 0;
 		usr->rdata = NULL;
@@ -3091,8 +3160,18 @@ static int btspi_runtime_suspend(struct device *dev)
 		return -EBUSY;
 	}
 
-	mutex_lock(&spi_drv->irq_lock);
-	mutex_lock(&spi_drv->sleep_lock);
+	/* DEADLOCK FIX: Use trylock to avoid deadlock with IRQ bottom half */
+	if (!mutex_trylock(&spi_drv->irq_lock)) {
+		BTSPI_DBG(spi_drv, "%s: irq_lock busy, deferring suspend\n", __func__);
+		return -EBUSY;  /* Defer suspend to avoid deadlock */
+	}
+
+	if (!mutex_trylock(&spi_drv->sleep_lock)) {
+		BTSPI_DBG(spi_drv, "%s: sleep_lock busy, deferring suspend\n", __func__);
+		mutex_unlock(&spi_drv->irq_lock);
+		return -EBUSY;  /* Defer suspend to avoid deadlock */
+	}
+
 	ret = __btspi_suspend_common(spi_drv);
 	BTSPI_ERR(spi_drv, "%s PID=%d\n", __func__, current->pid);
 	mutex_unlock(&spi_drv->sleep_lock);
