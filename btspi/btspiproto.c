@@ -70,7 +70,7 @@ EXPORT_SYMBOL(notification_to_schedule_wq);
 /**
  * FTrace logging
  */
-void btspi_trace_log(struct device *dev, const char *fmt, ...)
+static void btspi_trace_log(struct device *dev, const char *fmt, ...)
 {
 	 struct btspi_priv *spi_drv = dev_get_drvdata(dev);
     
@@ -273,7 +273,7 @@ static int btspi_single_transfer(struct btspi_priv *spi_drv,  struct spi_message
  * @size: total size str
  * return: void
  */
-void btspi_prepare_data_log(struct btspi_priv *spi_drv, char *prefix,
+static void btspi_prepare_data_log(struct btspi_priv *spi_drv, char *prefix,
 										char *str, int total, int offset, int size)
 {
 	if (!spi_drv->is_btspi_log_disabled) {
@@ -900,7 +900,7 @@ static int btspi_clear_irq(struct btspi_priv *spi_drv)
  * @spi_drv: pointer to main btspi struct
  * return: zero on success, non-zero otherwise
  */
-int btspi_wakeup_client(struct btspi_priv *spi_drv, int retry)
+static int btspi_wakeup_client(struct btspi_priv *spi_drv, int retry)
 {
 	int i,ret = 0;
 	BTSPI_INFO(spi_drv, "%s\n",__func__);
@@ -1773,7 +1773,7 @@ static int __btspi_suspend_common(struct btspi_priv *spi_drv)
 }
 
 #ifdef CONFIG_AGGRESSIVE_SLEEP
-void btspi_sleep_timeout_handler(struct timer_list *t)
+static void btspi_sleep_timeout_handler(struct timer_list *t)
 {
 #if (KERNEL_VERSION(6, 16, 0) > LINUX_VERSION_CODE)
         struct btspi_priv *spi_drv = from_timer(spi_drv, t, client_sleep_timer);
@@ -2941,7 +2941,7 @@ error_class_create:
 	return ret;
 }
 
-int btspi_configure_isr(struct btspi_priv *spi_drv)
+static int btspi_configure_isr(struct btspi_priv *spi_drv)
 {
 	struct device *dev = spi_drv->dev;
 	int ret = 0;
@@ -2959,7 +2959,7 @@ int btspi_configure_isr(struct btspi_priv *spi_drv)
 	return ret;
 }
 
-void btspi_init_params(struct btspi_priv *spi_drv)
+static void btspi_init_params(struct btspi_priv *spi_drv)
 {
 	int i;
 

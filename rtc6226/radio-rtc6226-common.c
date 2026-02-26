@@ -1404,7 +1404,7 @@ int rtc6226_reset_rds_data(struct rtc6226_device *radio)
 	return 0;
 }
 
-int rtc6226_set_rssi_threshold(struct rtc6226_device *radio, u16 rssi)
+static int rtc6226_set_rssi_threshold(struct rtc6226_device *radio, u16 rssi)
 {
 	int retval = 0;
 
@@ -1600,7 +1600,7 @@ static unsigned int rtc6226_fops_poll(struct file *file,
 /*
  * A common API for handling rtc6226_vidioc_g_ctrl and rtc_vidioc_g_ext_ctrls
 */
-int rtc6226_vidioc_common_g_ctrl(struct rtc6226_device *radio, u32 id, s32 *value)
+static int rtc6226_vidioc_common_g_ctrl(struct rtc6226_device *radio, u32 id, s32 *value)
 {
 	int retval = 0;
 	mutex_lock(&radio->lock);
@@ -1670,7 +1670,7 @@ int rtc6226_vidioc_g_ctrl(struct file *file, void *priv,
 	return retval;
 }
 #else
-int rtc6226_vidioc_g_ext_ctrls(struct file *file, void *fh,
+static int rtc6226_vidioc_g_ext_ctrls(struct file *file, void *fh,
 	struct v4l2_ext_controls *ext_ctrls)
 {
 	struct rtc6226_device *radio = video_drvdata(file);
@@ -1818,7 +1818,7 @@ done:
 
 }
 
-bool rtc6226_is_valid_srch_mode(int srch_mode)
+static bool rtc6226_is_valid_srch_mode(int srch_mode)
 {
 	if ((srch_mode >= RTC6226_MIN_SRCH_MODE) &&
 			(srch_mode <= RTC6226_MAX_SRCH_MODE))
@@ -1829,7 +1829,7 @@ bool rtc6226_is_valid_srch_mode(int srch_mode)
 /*
  * A common API for handling rtc6226_vidioc_s_ctrl and rtc_vidioc_s_ext_ctrls
 */
-int rtc6226_vidioc_common_s_ctrl(struct rtc6226_device *radio, u32 id, s32 value)
+static int rtc6226_vidioc_common_s_ctrl(struct rtc6226_device *radio, u32 id, s32 value)
 {
 	int retval = 0;
 	switch (id) {
@@ -2104,7 +2104,7 @@ int rtc6226_vidioc_s_ctrl(struct file *file, void *priv,
 	return retval;
 }
 #else
-int rtc6226_vidioc_s_ext_ctrls(struct file *file, void *fh,
+static int rtc6226_vidioc_s_ext_ctrls(struct file *file, void *fh,
 	struct v4l2_ext_controls *ext_ctrls)
 {
 	struct rtc6226_device *radio = video_drvdata(file);
