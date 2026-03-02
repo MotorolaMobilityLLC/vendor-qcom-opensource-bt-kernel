@@ -2790,6 +2790,10 @@ static int btspi_release(struct inode *inode, struct file *filp)
 	BTSPI_DBG(spi_drv, "%s usr_cnt = %d\n", __func__, spi_drv->usr_cnt);
 	if (spi_drv->usr_cnt == 0) {
 		disable_irq(spi_drv->irq);
+		spi_drv->client_init = false;
+		kthread_flush_worker(spi_drv->bh_worker);
+		kthread_flush_worker(spi_drv->kreader);
+		kthread_flush_worker(spi_drv->kwriter);
 #ifdef CONFIG_SLEEP
 		if (spi_drv->spi_protocol_ver != SPI_PROTOCOL_V2) {
 			ret = btspi_clear_clen(spi_drv);
