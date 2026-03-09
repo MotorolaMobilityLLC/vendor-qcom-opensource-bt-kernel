@@ -2588,11 +2588,13 @@ static ssize_t spi_cnss_read(struct file *filp, char __user *buf, size_t count, 
 		SPI_CNSS_ERR(spi_drv,"%s: Err wait interrupt ret=%d\n",__func__, ret);
 		spi_drv->ipc_log_enable = false;
 	}
-	if (atomic_read(&usr->rx_avail)) {
+	mutex_lock(&spi_drv->read_lock);
+	if (atomic_read(&usr->rx_avail) > 0) {
 		struct spi_client_request tmp_pkt;
 		atomic_dec(&usr->rx_avail);
 		SPI_CNSS_DBG(spi_drv,"%s: data available to read\n",__func__);
 		ret = kfifo_get(&usr->user_fifo, &tmp_pkt);
+		mutex_unlock(&spi_drv->read_lock);
 		if (!ret) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError fifo is empty (?)\n",__func__);
 			return -EAGAIN;
@@ -2621,6 +2623,7 @@ static ssize_t spi_cnss_read(struct file *filp, char __user *buf, size_t count, 
 		spi_cnss_delete_packet(spi_drv,tmp_pkt.data_buf, usr);
 		ret = (sizeof(struct spi_client_request) - ret);
 	} else {
+		mutex_unlock(&spi_drv->read_lock);
 		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError No client packet avaiable, spurious read request",__func__);
 		spi_drv->ipc_log_enable = false;
 		return -EINVAL;
