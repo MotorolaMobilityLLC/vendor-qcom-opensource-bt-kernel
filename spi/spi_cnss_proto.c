@@ -2024,6 +2024,13 @@ static int spi_cnss_switch_mode(struct spi_cnss_priv *spi_drv)
 static int spi_cnss_switch_transport_mode(struct spi_cnss_priv *spi_drv)
 {
 	int i, ret;
+
+	/* Check SOC type - only perform transport mode switch for GANGES */
+	if (spi_drv->soc != UWB_SOC_GANGES) {
+		SPI_CNSS_DBG(spi_drv, "%s: SOC type is not GANGES, skipping transport mode switch\n", __func__);
+		return 0;
+	}
+
 	ret = spi_cnss_switch_mode(spi_drv);
 	if (ret < 0) {
 		SPI_CNSS_ERR(spi_drv,"%s:spi cnss switch mode cmd failed\n",__func__);
@@ -2845,6 +2852,23 @@ static int spi_cnss_probe(struct spi_device *spi)
 	spi_drv->dev = &spi->dev;
 	node = spi_drv->spi->dev.of_node;
 	spi_drv->ipc_log_enable = true;
+
+	/* Check compatible string and set SOC type */
+	if (!node) {
+		/* No device tree node - default to GANGES */
+		spi_drv->soc = UWB_SOC_GANGES;
+		dev_warn(dev, "No device tree node found, defaulting to UWB_SOC_GANGES\n");
+	} else if (of_device_is_compatible(node, "qcom,spi-cnss")) {
+		spi_drv->soc = UWB_SOC_GANGES;
+		dev_info(dev, "SOC type: UWB_SOC_GANGES\n");
+	} else if (of_device_is_compatible(node, "qcom,spi-cnss-fig")) {
+		spi_drv->soc = UWB_SOC_CONGO;
+		dev_info(dev, "SOC type: UWB_SOC_CONGO\n");
+	} else {
+		/* Default to GANGES if compatible string not recognized */
+		spi_drv->soc = UWB_SOC_GANGES;
+		dev_warn(dev, "Unknown compatible string, defaulting to UWB_SOC_GANGES\n");
+	}
 	ret = spi_cnss_alloc_memory_regions_for_ddr_dumps(spi_drv);
 	if (ret < 0) {
 		return ret;
@@ -3125,6 +3149,7 @@ static const struct dev_pm_ops spi_cnss_pm = {
 };
 static const struct of_device_id spi_cnss_of_match[] = {
 	{.compatible = "qcom,spi-cnss", },
+	{.compatible = "qcom,spi-cnss-fig", },
 	{}
 };
 static struct spi_driver spi_cnss_driver = {
