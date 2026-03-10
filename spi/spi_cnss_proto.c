@@ -2193,6 +2193,7 @@ static int spi_cnss_open(struct inode *inode, struct file *filp)
 	}
 	if (!spi_drv->client_init) {
 		spi_drv->client_state = ASLEEP;
+		atomic_set(&spi_drv->check_resume_wait, FALSE);
 		ret = spi_cnss_controller_init(spi_drv);
 		if (ret < 0) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError spi_cnss_controller_init failed\n", __func__);
@@ -3083,7 +3084,7 @@ static int spi_cnss_suspend(struct device *dev)
 		if (ret != 0)
 			SPI_CNSS_ERR(spi_drv, "%s runtime suspend failed\n", __func__);
 	}
-	if (ret == 0) {
+	if (ret == 0 && spi_drv->usr_cnt > 0) {
 		atomic_set(&spi_drv->check_resume_wait, TRUE);
 		reinit_completion(&spi_drv->resume_wait);
 	}
@@ -3104,7 +3105,7 @@ static int spi_cnss_resume(struct device *dev)
 	}
 	SPI_CNSS_ERR(spi_drv, "%s \n", __func__);
 	if (spi_drv->usr_cnt == 0) {
-		pr_err("%s: no active clients\n",__func__);
+		SPI_CNSS_INFO(spi_drv, "%s: no active clients\n",__func__);
 		return 0;
 	}
 
