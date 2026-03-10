@@ -1486,6 +1486,8 @@ static int spi_cnss_allocate_memory(struct spi_cnss_priv *spi_drv)
 	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.notifier_two);
 	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.clen_notifier_one);
 	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.clen_notifier_two);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.tx_payload);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.single_byte_cmd_buf);
 
 	alloc_size = spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1?
 		(FREAD_TX_SIZE):(3*HLEN_MEM_SIZE);
