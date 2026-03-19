@@ -3086,18 +3086,21 @@ static int spi_cnss_runtime_resume(struct device *dev)
 		return 0;
 	}
 	if (spi_drv->client_state == AWAKE) {
+		SPI_CNSS_DBG(spi_drv, "%s: client already awake, no wakeup needed\n",__func__);
 		return 0;
 	}
-	spi_cnss_wakeup_sequence(spi_drv);
-
-	if (spi_drv->client_state != ASLEEP) {
-		SPI_CNSS_DBG(spi_drv, "%s: wakeup client success\n",__func__);
-		return 0;
-	} else {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Failed to wakeup client\n",__func__);
-		spi_drv->ipc_log_enable = false;
-		return -1;
+	if (spi_drv->client_state == ASLEEP) {
+		spi_cnss_wakeup_sequence(spi_drv);
+		if (spi_drv->client_state == AWAKE) {
+			SPI_CNSS_DBG(spi_drv, "%s: wakeup client success\n",__func__);
+			return 0;
+		} else {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Failed to wakeup client\n",__func__);
+			spi_drv->ipc_log_enable = false;
+			return -1;
+		}
 	}
+	return 0;
 #endif
 	SPI_CNSS_ERR(spi_drv, "%s PID=%d\n", __func__, current->pid);
 	return 0;
