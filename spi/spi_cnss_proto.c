@@ -49,6 +49,10 @@ void *spi_cnss_mem_base;
 
 #define CONFIG_SLEEP
 #define CONFIG_AGGRESSIVE_SLEEP
+/* Real-time thread priorities for SPI timing optimization */
+#define SPI_RT_PRIORITY_WRITER    85  /* Highest priority for time-critical UWB ranging commands */
+#define SPI_RT_PRIORITY_READER    84  /* Reader thread priority */
+#define SPI_RT_PRIORITY_BH_WORKER 83  /* Bottom half worker priority */
 
 #define NUM_OF_TRIALS_DURING_OPEN 10
 #define NUM_OF_TRIALS_DURING_TRANS 5
@@ -1261,7 +1265,6 @@ static void spi_cnss_read_msg(struct kthread_work *work)
 	if (spi_drv->sleep_enabled) {
 		usleep_range(2000, 2100);
 		spi_cnss_process_aggressive_sleep(spi_drv);
-
 	}
 #endif
 	SPI_CNSS_DBG(spi_drv, "%s: Exit\n",__func__);
@@ -1807,7 +1810,11 @@ void spi_cnss_wakeup_sequence(struct spi_cnss_priv *spi_drv)
  * @work: pointer bottom half work struct
  * return: void
  */
+#ifdef CONFIG_SPI_TIMING_OPTIMIZATION
+static void spi_cnss_handle_work(struct kthread_work *work)
+#else
 static void spi_cnss_handle_work(struct work_struct *work)
+#endif
 {
 	struct spi_cnss_priv *spi_drv = container_of(work, struct spi_cnss_priv, bh_work);
 	int ret;
@@ -1895,7 +1902,11 @@ static irqreturn_t spi_cnss_irq(int irq, void *data)
 	} else {
 		spi_drv->state_transition = false;
 	}
+#ifdef CONFIG_SPI_TIMING_OPTIMIZATION
+	kthread_queue_work(spi_drv->bh_worker, &spi_drv->bh_work);
+#else
 	queue_work(spi_drv->bh_work_wq, &spi_drv->bh_work);
+#endif
 	return IRQ_HANDLED;
 }
 /**
@@ -2188,6 +2199,11 @@ static int spi_cnss_open(struct inode *inode, struct file *filp)
 		return -ENODEV;
 	}
 	SPI_CNSS_ERR(spi_drv, "%s rc =%d PID =%d\n", __func__, rc, current->pid);
+	#ifdef CONFIG_SPI_TIMING_OPTIMIZATION
+			SPI_CNSS_ERR(spi_drv, "SPI Timing Optimization: ENABLED (using kthread workers with SCHED_FIFO)\n");
+	#else
+			SPI_CNSS_ERR(spi_drv, "SPI Timing Optimization: DISABLED (using legacy workqueue)\n");
+	#endif
 	mutex_lock(&spi_drv->state_lock);
 	usr = &spi_drv->user[rc];
 	if (usr->is_active) {
@@ -2633,7 +2649,11 @@ static ssize_t spi_cnss_read(struct file *filp, char __user *buf, size_t count, 
 	}
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 	if (!atomic_read(&usr->rx_avail))
+#ifdef CONFIG_SPI_TIMING_OPTIMIZATION
+		kthread_queue_work(spi_drv->bh_worker, &spi_drv->bh_work);
+#else
 		queue_work(spi_drv->bh_work_wq, &spi_drv->bh_work);
+#endif
 #endif
 	if (spi_drv->ipc_log_enable) {
 		spi_drv->ipc_log_enable = !(cp.reserved[0] & SPI_CNSS_IPC_LOG_BIT);
@@ -2967,6 +2987,27 @@ static int spi_cnss_probe(struct spi_device *spi)
 	spi_message_init(&spi_drv->spi_tx_msg1);
 	spi_message_add_tail(&spi_drv->spi_tx_xfer1, &spi_drv->spi_tx_msg1);
 
+#ifdef CONFIG_SPI_TIMING_OPTIMIZATION
+	struct sched_param param;
+	/* Writer thread - Priority 85 (highest for time-critical UWB ranging commands) */
+	param.sched_priority = SPI_RT_PRIORITY_WRITER;
+	spi_drv->kwriter = kthread_create_worker(0, "kthread_spi_cnss_writer");
+	if (IS_ERR(spi_drv->kwriter)) {
+		SPI_CNSS_ERR(spi_drv, "%s failed to create writer worker thread",__func__);
+		return PTR_ERR(spi_drv->kwriter);
+	}
+	sched_setscheduler(spi_drv->kwriter->task, SCHED_FIFO, &param);
+	kthread_init_work(&spi_drv->send_msg, spi_cnss_send_msg);
+	param.sched_priority = SPI_RT_PRIORITY_READER;
+	spi_drv->kreader = kthread_create_worker(0, "kthread_spi_cnss_reader");
+	if (IS_ERR(spi_drv->kreader)) {
+		SPI_CNSS_ERR(spi_drv, "%s failed to create reader worker thread",__func__);
+		ret = PTR_ERR(spi_drv->kreader);
+		goto kwriter_err;
+	}
+	sched_setscheduler(spi_drv->kreader->task, SCHED_FIFO, &param);
+	kthread_init_work(&spi_drv->read_msg, spi_cnss_read_msg);
+#else
 	spi_drv->kwriter = kthread_create_worker(0, "kthread_spi_cnss_writer");
 	if (IS_ERR(spi_drv->kwriter)) {
 		SPI_CNSS_ERR(spi_drv, "%s failed to create writer worker thread",__func__);
@@ -2980,6 +3021,7 @@ static int spi_cnss_probe(struct spi_device *spi)
 		return PTR_ERR(spi_drv->kreader);
 	}
 	kthread_init_work(&spi_drv->read_msg, spi_cnss_read_msg);
+#endif
 
 	init_completion(&spi_drv->sync_wait);
 	init_completion(&spi_drv->wake_wait);
@@ -2989,12 +3031,25 @@ static int spi_cnss_probe(struct spi_device *spi)
 
 	spi_drv->client_state = ASLEEP;
 
+#ifdef CONFIG_SPI_TIMING_OPTIMIZATION
+	param.sched_priority = SPI_RT_PRIORITY_BH_WORKER;
+	spi_drv->bh_worker = kthread_create_worker(0, "kthread_spi_cnss_bh");
+	if (IS_ERR(spi_drv->bh_worker)) {
+		SPI_CNSS_ERR(spi_drv, "%s failed to create bh worker thread", __func__);
+		ret = PTR_ERR(spi_drv->bh_worker);
+		goto kreader_err;
+	}
+	sched_setscheduler(spi_drv->bh_worker->task, SCHED_FIFO, &param);
+	kthread_init_work(&spi_drv->bh_work, spi_cnss_handle_work);
+#else
 	spi_drv->bh_work_wq = alloc_workqueue("%s", WQ_UNBOUND|WQ_HIGHPRI, 1, dev_name(dev));
 	if (!spi_drv->bh_work_wq) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError falied to alloc workqueue", __func__);
-			return -ENOMEM;
+			ret = -ENOMEM;
+			goto kreader_err;
 	}
 	INIT_WORK(&spi_drv->bh_work,spi_cnss_handle_work);
+#endif
 	spi_drv->ipc = ipc_log_context_create(15, dev_name(dev), 0);
 	if (!spi_drv->ipc && IS_ENABLED(CONFIG_IPC_LOGGING)) {
 		dev_err(dev, "Error creating IPC logs\n");
@@ -3003,7 +3058,11 @@ static int spi_cnss_probe(struct spi_device *spi)
 	spi_drv->sleep_wq = alloc_workqueue("spi_sleep_wq",WQ_UNBOUND|WQ_HIGHPRI, 0);
 	if (!spi_drv->sleep_wq) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError falied to alloc spi sleep workqueue", __func__);
+#ifndef CONFIG_SPI_TIMING_OPTIMIZATION
 			destroy_workqueue(spi_drv->bh_work_wq);
+#else
+			kthread_destroy_worker(spi_drv->bh_worker);
+#endif
 			return -ENOMEM;
 	}
 	INIT_WORK(&spi_drv->sleep_work, spi_cnss_handle_sleep);
@@ -3022,6 +3081,12 @@ static int spi_cnss_probe(struct spi_device *spi)
 #endif
 	return 0;
 
+#ifdef CONFIG_SPI_TIMING_OPTIMIZATION
+kreader_err:
+	kthread_destroy_worker(spi_drv->kreader);
+kwriter_err:
+	kthread_destroy_worker(spi_drv->kwriter);
+#endif
 probe_err:
 	SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError probe failed with err = %d\n", __func__, ret);
 	return ret;
@@ -3043,7 +3108,7 @@ static void spi_cnss_remove(struct spi_device *spi)
 #ifdef CONFIG_SLEEP
 	pm_runtime_disable(spi_drv->dev);
 #endif
-	destroy_workqueue(spi_drv->bh_work_wq);
+	kthread_destroy_worker(spi_drv->bh_worker);
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 	destroy_workqueue(spi_drv->sleep_wq);
 #endif
