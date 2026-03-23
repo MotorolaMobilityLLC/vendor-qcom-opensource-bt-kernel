@@ -149,6 +149,11 @@ enum sleep_state {
 	RESET,
 };
 
+enum uwb_soc_type {
+	UWB_SOC_GANGES,
+	UWB_SOC_CONGO,
+};
+
 struct memory_manager {
 	u8* tx_payload;
 	u8* rx_payload;
@@ -315,5 +320,6 @@ struct spi_cnss_priv {
 	atomic_t write_err_code;
 	int protocol_version;
 	int ddr_dump_region_index;
+	enum uwb_soc_type soc;
 };
 #endif //__LINUX_SPI_CNSS_PROTO_H

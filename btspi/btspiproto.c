@@ -70,7 +70,7 @@ EXPORT_SYMBOL(notification_to_schedule_wq);
 /**
  * FTrace logging
  */
-void btspi_trace_log(struct device *dev, const char *fmt, ...)
+static void btspi_trace_log(struct device *dev, const char *fmt, ...)
 {
 	 struct btspi_priv *spi_drv = dev_get_drvdata(dev);
     
@@ -273,7 +273,7 @@ static int btspi_single_transfer(struct btspi_priv *spi_drv,  struct spi_message
  * @size: total size str
  * return: void
  */
-void btspi_prepare_data_log(struct btspi_priv *spi_drv, char *prefix,
+static void btspi_prepare_data_log(struct btspi_priv *spi_drv, char *prefix,
 										char *str, int total, int offset, int size)
 {
 	if (!spi_drv->is_btspi_log_disabled) {
@@ -900,7 +900,7 @@ static int btspi_clear_irq(struct btspi_priv *spi_drv)
  * @spi_drv: pointer to main btspi struct
  * return: zero on success, non-zero otherwise
  */
-int btspi_wakeup_client(struct btspi_priv *spi_drv, int retry)
+static int btspi_wakeup_client(struct btspi_priv *spi_drv, int retry)
 {
 	int i,ret = 0;
 	BTSPI_INFO(spi_drv, "%s\n",__func__);
@@ -1443,6 +1443,17 @@ err:
 
 static int btspi_validate_memory(struct btspi_priv *spi_drv)
 {
+	if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_INVALID) {
+		BTSPI_ERR(spi_drv, "%s:SpiCnssError Invalid SPI protocol version\n", __func__);
+		return -EINVAL;
+	}
+
+	if (spi_drv->client.CBUF_SIZE == 0 || spi_drv->client.HBUF_SIZE == 0) {
+		BTSPI_ERR(spi_drv, "%s:SpiCnssError Invalid buffer sizes: CBUF_SIZE=%u HBUF_SIZE=%u\n",
+			__func__, spi_drv->client.CBUF_SIZE, spi_drv->client.HBUF_SIZE);
+		return -EINVAL;
+	}
+
 	if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
 		if (!spi_drv->mem_mngr.tx_payload || !spi_drv->mem_mngr.rx_payload ||
 			!spi_drv->mem_mngr.rx_cmd_buf || !spi_drv->mem_mngr.single_byte_cmd_buf ||
@@ -1612,7 +1623,13 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 			__func__, spi_drv->client.buffer_pointer, spi_drv->client.CBUF_LEN_ADDR,spi_drv->client.HBUF_LEN_ADDR);
 		BTSPI_ERR(spi_drv,"%s: HCINT_BASE_ADDR = %x, CHINT_BASE_ADDR = %x, HBUF_BASE_ADDR = %x, CBUF_BASE_ADDR = %x\n", __func__, spi_drv->client.HCINT_BASE_ADDR, spi_drv->client.CHINT_BASE_ADDR,spi_drv->client.HBUF_BASE_ADDR, spi_drv->client.CBUF_BASE_ADDR);
 
-		
+		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_INVALID || spi_drv->client.CBUF_SIZE == 0 || spi_drv->client.HBUF_SIZE == 0) {
+			BTSPI_ERR(spi_drv, "%s: BtSpiError invalid data from chip, aborting ver %d CBUF %x HBUF %x\n",
+				__func__, spi_drv->spi_protocol_ver, spi_drv->client.CBUF_SIZE, spi_drv->client.HBUF_SIZE);
+			ret = -EINVAL;
+			goto error;
+		}
+
 		if (current_spi_protocol_version != spi_drv->spi_protocol_ver) {
 			BTSPI_ERR(spi_drv, "%s change in protocol version from %d to %d", __func__,
 				(int)current_spi_protocol_version, (int)spi_drv->spi_protocol_ver);
@@ -1621,8 +1638,8 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 			BTSPI_ERR(spi_drv, "%s: change in CBUF or HBUF size\n", __func__);
 			btspi_reallocate_memory(spi_drv);
 		}
-
-		if (((current_spi_protocol_version != spi_drv->spi_protocol_ver) ||
+error:
+		if ((ret < 0 || (current_spi_protocol_version != spi_drv->spi_protocol_ver) ||
 			((CBUF_SIZE != spi_drv->client.CBUF_SIZE) || (HBUF_SIZE != spi_drv->client.HBUF_SIZE))) &&
 			spi_drv->context_sync_ongoing) {
 			BTSPI_ERR(spi_drv, "%s change in protocol notifying done", __func__);
@@ -1657,7 +1674,15 @@ static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq)
 			pr_err("%s: reading context info", __func__);
 			ret = btspi_read_base_context_info(spi_drv);
 		}
-		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V1) {
+		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
+			// read SPI CRF - only when protocol is explicitly V2
+			ret = btspi_read_v2_crf(spi_drv);
+		} else if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V1) {
+			/*
+			 * Use V1 path only when protocol is explicitly V1.
+			 * SPI_PROTOCOL_INVALID is not handled here to avoid
+			 * operating on uninitialized/invalid protocol state.
+			 */
 			btspi_clear_irq(spi_drv);
 			ret = btspi_read_len(spi_drv);
 			if (ret < 0) {
@@ -1677,8 +1702,8 @@ static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq)
 				spi_drv->state_transition = false;
 			}
 		} else {
-			// read SPI CRF
-			ret = btspi_read_v2_crf(spi_drv);
+			/* SPI_PROTOCOL_INVALID: protocol not yet negotiated, skip CRF/len read */
+			BTSPI_ERR(spi_drv, "%s: invalid SPI protocol version, skipping CRF read\n", __func__);
 		}
 		mutex_unlock(&spi_drv->read_lock);
 	} else {
@@ -1773,7 +1798,7 @@ static int __btspi_suspend_common(struct btspi_priv *spi_drv)
 }
 
 #ifdef CONFIG_AGGRESSIVE_SLEEP
-void btspi_sleep_timeout_handler(struct timer_list *t)
+static void btspi_sleep_timeout_handler(struct timer_list *t)
 {
 #if (KERNEL_VERSION(6, 16, 0) > LINUX_VERSION_CODE)
         struct btspi_priv *spi_drv = from_timer(spi_drv, t, client_sleep_timer);
@@ -2526,9 +2551,11 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 			return -ETIMEDOUT;
 		}
 
-		if (btspi_validate_memory(spi_drv) < 0) {
-			BTSPI_ERR(spi_drv, "%s:SpiCnssError memory validation failed after context sync\n",__func__);
-			return -ENOMEM;
+		ret = btspi_validate_memory(spi_drv);
+		if (ret < 0) {
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError memory validation failed after context sync, err=%d\n",
+				__func__, ret);
+			return ret;
 		}
 		BTSPI_ERR(spi_drv, "%s: protocol context switch completed, returning len = %ld\n", __func__, len);
 #ifdef CONFIG_SLEEP
@@ -2763,6 +2790,10 @@ static int btspi_release(struct inode *inode, struct file *filp)
 	BTSPI_DBG(spi_drv, "%s usr_cnt = %d\n", __func__, spi_drv->usr_cnt);
 	if (spi_drv->usr_cnt == 0) {
 		disable_irq(spi_drv->irq);
+		spi_drv->client_init = false;
+		kthread_flush_worker(spi_drv->bh_worker);
+		kthread_flush_worker(spi_drv->kreader);
+		kthread_flush_worker(spi_drv->kwriter);
 #ifdef CONFIG_SLEEP
 		if (spi_drv->spi_protocol_ver != SPI_PROTOCOL_V2) {
 			ret = btspi_clear_clen(spi_drv);
@@ -2941,7 +2972,7 @@ error_class_create:
 	return ret;
 }
 
-int btspi_configure_isr(struct btspi_priv *spi_drv)
+static int btspi_configure_isr(struct btspi_priv *spi_drv)
 {
 	struct device *dev = spi_drv->dev;
 	int ret = 0;
@@ -2959,7 +2990,7 @@ int btspi_configure_isr(struct btspi_priv *spi_drv)
 	return ret;
 }
 
-void btspi_init_params(struct btspi_priv *spi_drv)
+static void btspi_init_params(struct btspi_priv *spi_drv)
 {
 	int i;
 

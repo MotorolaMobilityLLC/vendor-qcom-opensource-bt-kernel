@@ -39,8 +39,8 @@
 #define SPI_PROTOCOL_VERSION_V1 0x01
 u32 slave_config = 0x05000000;
 int user_id = 0xFFFF;
-bool protocol_switch_request = false;
-bool notify_proto_switch_pending = false;
+atomic_t protocol_switch_request = ATOMIC_INIT(0);
+atomic_t notify_proto_switch_pending = ATOMIC_INIT(0);
 struct spi_cnss_user *switch_usr;
 
 /* Global memory regions for DDR dumps */
@@ -78,7 +78,7 @@ EXPORT_SYMBOL(notification_to_schedule_wq);
 /**
  * FTrace logging
  */
-void spi_cnss_trace_log(struct device *dev, const char *fmt, ...)
+static void spi_cnss_trace_log(struct device *dev, const char *fmt, ...)
 {
 	struct va_format vaf = {
 				.fmt = fmt,
@@ -305,7 +305,7 @@ static int spi_cnss_single_transfer(struct spi_cnss_priv *spi_drv, struct spi_me
  * @size: total size str
  * return: void
  */
-void spi_cnss_prepare_data_log(struct spi_cnss_priv *spi_drv, char *prefix,
+static void spi_cnss_prepare_data_log(struct spi_cnss_priv *spi_drv, char *prefix,
 										char *str, int total, int offset, int size)
 {
 	char buf[DATA_BYTES_PER_LINE * 16];
@@ -1035,7 +1035,7 @@ static int spi_cnss_clear_irq(struct spi_cnss_priv *spi_drv)
  * @spi_drv: pointer to main spi_cnss struct
  * return: zero on success, non-zero otherwise
  */
-int spi_cnss_wakeup_client(struct spi_cnss_priv *spi_drv, int retry)
+static int spi_cnss_wakeup_client(struct spi_cnss_priv *spi_drv, int retry)
 {
 	int i, ret = 0;
 	int sanity_checker = retry/2;
@@ -1486,6 +1486,8 @@ static int spi_cnss_allocate_memory(struct spi_cnss_priv *spi_drv)
 	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.notifier_two);
 	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.clen_notifier_one);
 	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.clen_notifier_two);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.tx_payload);
+	spi_cnss_kfree(spi_drv, (void **)&spi_drv->mem_mngr.single_byte_cmd_buf);
 
 	alloc_size = spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1?
 		(FREAD_TX_SIZE):(3*HLEN_MEM_SIZE);
@@ -1602,7 +1604,7 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 	struct spi_transfer *xfer;
 #endif
 	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
-	if (is_irq && !protocol_switch_request) {
+	if (is_irq && !atomic_read(&protocol_switch_request)) {
 		mutex_lock(&spi_drv->read_lock);
 		if (spi_drv->client_state == CLIENT_WAKEUP ||
 			spi_drv->client_state == ASLEEP) {
@@ -1640,11 +1642,11 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 		u8 *txbuf,*rxbuf, cmd = 0;
 		u32 addr = 0;
 		u8 index =0;
-		if (is_irq && protocol_switch_request)  {
+		if (is_irq && atomic_read(&protocol_switch_request))  {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError protocol_switch_request\n",__func__);
-			protocol_switch_request = false;
-			notify_proto_switch_pending = true;
-			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError setting proto switch req to false = %d\n",__func__, protocol_switch_request);
+			atomic_set(&protocol_switch_request, 0);
+			atomic_set(&notify_proto_switch_pending, 1);
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError setting proto switch req to false = %d\n",__func__, atomic_read(&protocol_switch_request));
 		}
 		if (spi_drv->mem_mngr.rx_cmd_buf == NULL ||
 			spi_drv->mem_mngr.rx_payload == NULL) {
@@ -1723,8 +1725,8 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError calling context info read again\n",__func__);
 			ret = spi_cnss_read_context_info(spi_drv, true);
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError calling context info read again returned\n",__func__);
-			if (notify_proto_switch_pending) {
-				notify_proto_switch_pending = false;
+			if (atomic_read(&notify_proto_switch_pending)) {
+				atomic_set(&notify_proto_switch_pending, 0);
 				complete(&spi_drv->sync_wait);
 				//spi_cnss_notify_data_avail(switch_usr)
 			}
@@ -1736,7 +1738,7 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 	return ret;
 }
 #ifdef CONFIG_AGGRESSIVE_SLEEP
-void spi_cnss_sleep_timeout_handler(struct timer_list *t)
+static void spi_cnss_sleep_timeout_handler(struct timer_list *t)
 {
 #if (KERNEL_VERSION(6, 16, 0) > LINUX_VERSION_CODE)
         struct spi_cnss_priv *spi_drv = from_timer(spi_drv, t, client_sleep_timer);
@@ -2024,6 +2026,13 @@ static int spi_cnss_switch_mode(struct spi_cnss_priv *spi_drv)
 static int spi_cnss_switch_transport_mode(struct spi_cnss_priv *spi_drv)
 {
 	int i, ret;
+
+	/* Check SOC type - only perform transport mode switch for GANGES */
+	if (spi_drv->soc != UWB_SOC_GANGES) {
+		SPI_CNSS_DBG(spi_drv, "%s: SOC type is not GANGES, skipping transport mode switch\n", __func__);
+		return 0;
+	}
+
 	ret = spi_cnss_switch_mode(spi_drv);
 	if (ret < 0) {
 		SPI_CNSS_ERR(spi_drv,"%s:spi cnss switch mode cmd failed\n",__func__);
@@ -2072,11 +2081,21 @@ static int spi_cnss_controller_init(struct spi_cnss_priv *spi_drv)
 		}
 	}
 #endif
+	if (spi_drv->client_state != AWAKE) {
+		SPI_CNSS_ERR(spi_drv, "%s: SpiCnssError no wake up irq .Send protcol switch command", __func__);
+		ret = spi_cnss_switch_transport_mode(spi_drv);
+		if (ret < 0) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError SPI mode switch failed\n",__func__);
+			spi_drv->client_state = ASLEEP;
+			goto error;
+		}
+		spi_drv->client_state = AWAKE;
+	}
 	if (spi_drv->client_state == AWAKE) {
 		SPI_CNSS_DBG(spi_drv,"%s:read slave sanity reg\n",__func__);
 		ret = spi_cnss_register_xfer(spi_drv, SPI_SLAVE_SANITY_REG, SPI_REGISTER_READ);
 		if (ret < 0) {
-			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Send protcol switch command\n",__func__);
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Client awake , Send protcol switch command\n",__func__);
 			ret = spi_cnss_switch_transport_mode(spi_drv);
 			if (ret < 0) {
 				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError SPI mode switch failed\n",__func__);
@@ -2181,6 +2200,7 @@ static int spi_cnss_open(struct inode *inode, struct file *filp)
 	}
 	if (!spi_drv->client_init) {
 		spi_drv->client_state = ASLEEP;
+		atomic_set(&spi_drv->check_resume_wait, FALSE);
 		ret = spi_cnss_controller_init(spi_drv);
 		if (ret < 0) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError spi_cnss_controller_init failed\n", __func__);
@@ -2460,7 +2480,7 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 			return ret;
 		}
 		switch_usr = usr;
-		protocol_switch_request = true;
+		atomic_set(&protocol_switch_request, 1);
 		reinit_completion(&spi_drv->sync_wait);
 
 #ifdef CONFIG_SLEEP
@@ -2835,6 +2855,23 @@ static int spi_cnss_probe(struct spi_device *spi)
 	spi_drv->dev = &spi->dev;
 	node = spi_drv->spi->dev.of_node;
 	spi_drv->ipc_log_enable = true;
+
+	/* Check compatible string and set SOC type */
+	if (!node) {
+		/* No device tree node - default to GANGES */
+		spi_drv->soc = UWB_SOC_GANGES;
+		dev_warn(dev, "No device tree node found, defaulting to UWB_SOC_GANGES\n");
+	} else if (of_device_is_compatible(node, "qcom,spi-cnss")) {
+		spi_drv->soc = UWB_SOC_GANGES;
+		dev_info(dev, "SOC type: UWB_SOC_GANGES\n");
+	} else if (of_device_is_compatible(node, "qcom,spi-cnss-fig")) {
+		spi_drv->soc = UWB_SOC_CONGO;
+		dev_info(dev, "SOC type: UWB_SOC_CONGO\n");
+	} else {
+		/* Default to GANGES if compatible string not recognized */
+		spi_drv->soc = UWB_SOC_GANGES;
+		dev_warn(dev, "Unknown compatible string, defaulting to UWB_SOC_GANGES\n");
+	}
 	ret = spi_cnss_alloc_memory_regions_for_ddr_dumps(spi_drv);
 	if (ret < 0) {
 		return ret;
@@ -3071,7 +3108,7 @@ static int spi_cnss_suspend(struct device *dev)
 		if (ret != 0)
 			SPI_CNSS_ERR(spi_drv, "%s runtime suspend failed\n", __func__);
 	}
-	if (ret == 0) {
+	if (ret == 0 && spi_drv->usr_cnt > 0) {
 		atomic_set(&spi_drv->check_resume_wait, TRUE);
 		reinit_completion(&spi_drv->resume_wait);
 	}
@@ -3092,12 +3129,7 @@ static int spi_cnss_resume(struct device *dev)
 	}
 	SPI_CNSS_ERR(spi_drv, "%s \n", __func__);
 	if (spi_drv->usr_cnt == 0) {
-		pr_err("%s: no active clients\n",__func__);
-		return 0;
-	}
-
-	if (!pm_runtime_status_suspended(spi_drv->dev)) {
-		SPI_CNSS_ERR(spi_drv, "%s client not suspended\n", __func__);
+		SPI_CNSS_INFO(spi_drv, "%s: no active clients\n",__func__);
 		return 0;
 	}
 	complete(&spi_drv->resume_wait);
@@ -3115,6 +3147,7 @@ static const struct dev_pm_ops spi_cnss_pm = {
 };
 static const struct of_device_id spi_cnss_of_match[] = {
 	{.compatible = "qcom,spi-cnss", },
+	{.compatible = "qcom,spi-cnss-fig", },
 	{}
 };
 static struct spi_driver spi_cnss_driver = {
