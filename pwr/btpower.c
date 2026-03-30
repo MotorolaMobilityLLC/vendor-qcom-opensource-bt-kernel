@@ -2409,6 +2409,7 @@ static int power_disable(enum SubSystem SubSystemType)
 			if(get_sub_state() == SSR_ON_UWB) {
 				send_signal_to_subsystem(BLUETOOTH,
 					(SIGIO_NOTIFICATION_SIGNAL|SIGIO_UWB_SSR_COMPLETED));
+				update_sub_state(SUB_STATE_IDLE);
 			}
 			if (grant_state == UWB_HAS_GRANT) {
 				if (grant_pending == BT_WAITING_FOR_GRANT) {
