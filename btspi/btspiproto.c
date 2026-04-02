@@ -59,6 +59,9 @@ void btspi_kfree(struct btspi_priv *spi_drv, void **ptr);
 
 static void btspi_wakeup_sequence(struct btspi_priv *spi_drv);
 static int btspi_read_base_context_info(struct btspi_priv *spi_drv);
+static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq);
+static void btspi_free_allocated_memory(struct btspi_priv *spi_drv);
+static int btspi_allocate_memory(struct btspi_priv *spi_drv);
 
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 static int btspi_send_byte_cmd(struct btspi_priv *spi_drv, int cmd);
@@ -414,13 +417,73 @@ static int btspi_soft_reset(struct btspi_priv *spi_drv)
 			"using saved HCINT_BASE_ADDR=0x%x for soft reset\n",
 			__func__, ret, saved_hcint_addr);
 		/*
-		 * Do NOT return here.  The controller team requires that the
-		 * soft-reset write is sent irrespective of whether the context
-		 * read succeeded.  Use the saved address so the write goes to
-		 * a known-good location.
+		 * Detect controller V1 protocol downgrade (dummy_cycle=15).
+		 *
+		 * Initially the controller uses 15 dummy cycles; after the
+		 * SPI_SLAVE_CONFIG_REG write during btspi_controller_init() it
+		 * switches to 5 (DUMMY_CYCLE).  If the controller resets back to V1
+		 * the dummy count reverts to 15 and never returns to 5 on its own.
+		 *
+		 * With dummy_cycle=15 the actual context data starts at rxbuf[20]
+		 * (= 5 addr/opcode bytes + 15 dummy bytes) instead of the normal
+		 * rxbuf[FREAD_TX_SIZE=10].  So rxbuf[20] == SPI_PROTOCOL_V1 (1)
+		 * is a reliable indicator that the controller has downgraded.
+		 *
+		 * Recovery: free + reallocate memory, then re-run the register
+		 * read/write sequence from btspi_controller_init() (skipping the
+		 * wakeup step which is not needed here).  Writing SPI_SLAVE_CONFIG_REG
+		 * resets the dummy cycle back to 5, after which a fresh context-info
+		 * read succeeds normally.
 		 */
-		spi_drv->client.HCINT_BASE_ADDR = saved_hcint_addr;
+		if (spi_drv->mem_mngr.rx_payload &&
+		    spi_drv->mem_mngr.rx_payload[20] == SPI_PROTOCOL_V1) {
+			BTSPI_ERR(spi_drv,
+				"%s: Controller downgraded to V1 (rxbuf[20]=1, dummy_cycle=15), "
+				"re-initializing registers to reset dummy_cycle to 5\n",
+				__func__);
+
+			btspi_free_allocated_memory(spi_drv);
+			ret = btspi_allocate_memory(spi_drv);
+			if (ret < 0) {
+				BTSPI_ERR(spi_drv, "%s: Memory re-allocation failed after V1 downgrade\n",
+					__func__);
+				return ret;
+			}
+
+			/*
+			 * Re-run the register init sequence (without btspi_wakeup_client).
+			 * Writing SPI_SLAVE_CONFIG_REG is the key step that resets the
+			 * controller's dummy-cycle count back to 5.
+			 */
+			btspi_register_xfer(spi_drv, SPI_SLAVE_DEVICE_ID_REG, SPI_REGISTER_READ);
+			btspi_register_xfer(spi_drv, SPI_SLAVE_STATUS_REG,    SPI_REGISTER_READ);
+			btspi_register_xfer(spi_drv, SPI_SLAVE_CONFIG_REG,    SPI_REGISTER_READ);
+			btspi_register_xfer(spi_drv, SPI_SLAVE_CONFIG_REG,    SPI_REGISTER_WRITE);
+			btspi_register_xfer(spi_drv, SPI_SLAVE_CONFIG_REG,    SPI_REGISTER_READ);
+			btspi_register_xfer(spi_drv, SPI_SLAVE_SANITY_REG,    SPI_REGISTER_READ);
+
+			/* Re-read context info now that dummy_cycle is back to 5 */
+			ret = btspi_read_context_info(spi_drv, false);
+			if (ret < 0) {
+				BTSPI_ERR(spi_drv,
+					"%s: Context re-read failed after V1 reinit (ret=%d), "
+					"using saved HCINT_BASE_ADDR=0x%x\n",
+					__func__, ret, saved_hcint_addr);
+				spi_drv->client.HCINT_BASE_ADDR = saved_hcint_addr;
+			} else {
+				saved_hcint_addr = spi_drv->client.HCINT_BASE_ADDR;
+			}
+		} else {
+			/*
+			 * Not a V1 downgrade. The controller team requires that the
+			 * soft-reset write is sent irrespective of whether the context
+			 * read succeeded.  Use the saved address so the write goes to
+			 * a known-good location.
+			 */
+			spi_drv->client.HCINT_BASE_ADDR = saved_hcint_addr;
+		}
 	}
+
 	BTSPI_DBG(spi_drv, "%s", __func__);
 	u8 *soft_reset_buf = btspi_kzalloc(spi_drv, IRQ_WRITE_SIZE);
 
