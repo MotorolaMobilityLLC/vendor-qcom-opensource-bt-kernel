@@ -45,8 +45,6 @@ struct spi_cnss_user *switch_usr;
 
 /* Global memory regions for DDR dumps */
 void *spi_cnss_mem_base;
-/*Total 10 MB for ddr dumps*/
-#define TOTAL_MEM_SIZE (10 * 1024 * 1024)
 #define HCI_PACKET_TYPE_CRASH_EVT 0xBB
 
 #define CONFIG_SLEEP
@@ -136,6 +134,7 @@ static bool is_rx_data_valid(u8 *rx_buf)
 		case PERI_CMD:
 		case PERI_DATA:
 		case PERI_EVT:
+		case FW_CRASH_EVT:
 			return true;
 		default:
 			return false;
@@ -204,7 +203,8 @@ static void spi_cnss_delete_packet(struct spi_cnss_priv *spi_drv, u8* buf, struc
  * return: void
  */
 
-static void spi_cnss_parse_and_enqueue(struct spi_cnss_priv *spi_drv, u8 *rx_buf, int data_len)
+static void spi_cnss_parse_and_enqueue(struct spi_cnss_priv *spi_drv,
+					u8 *rx_buf, int data_len, bool crash_pkt)
 {
 	struct spi_client_request cp;
 	struct spi_cnss_user *usr;
@@ -213,38 +213,45 @@ static void spi_cnss_parse_and_enqueue(struct spi_cnss_priv *spi_drv, u8 *rx_buf
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 	index = 0;
 #endif
-	cp.proto_ind = rx_buf[index];
-	ret++;
-	if (is_peri_cmd(cp.proto_ind)) {
-		cp.end_point = rx_buf[index+1];
-		ret++;
+	if (crash_pkt) {
+		cp.proto_ind = PERI_EVT;
+		cp.end_point = UWB;
 	} else {
-		cp.end_point = get_usr(cp.proto_ind);
+		cp.proto_ind = rx_buf[index];
+		ret++;
+		if (is_peri_cmd(cp.proto_ind)) {
+			cp.end_point = rx_buf[index+1];
+			if (cp.end_point != UWB) {
+				cp.end_point = UWB;
+			}
+			ret++;
+		} else {
+			cp.end_point = get_usr(cp.proto_ind);
+		}
 	}
 	if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
-	cp.flow_id = (index+ret);//repurposed for offset.
-	cp.data_len = (data_len - ret);
-	cp.data_buf = spi_cnss_kzalloc(spi_drv, data_len+index);
-	memset(cp.data_buf, 0, data_len+index);
-	if (cp.data_buf) {
-		memcpy((u8*)cp.data_buf, rx_buf, data_len+index);
+		cp.flow_id = ret;//repurposed for offset.
+		cp.data_len = (data_len - ret);
+		cp.data_buf = spi_cnss_kzalloc(spi_drv, data_len);
+		if (cp.data_buf) {
+			memcpy((u8*)cp.data_buf, rx_buf+index, data_len);
+		} else {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError failed to alloc memory\n",__func__);
+			spi_drv->ipc_log_enable = false;
+			return;
+		}
 	} else {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError failed to alloc memory\n",__func__);
-		spi_drv->ipc_log_enable = false;
-		return;
+		cp.flow_id = ret;
+		cp.data_len = (data_len - ret);
+		cp.data_buf = spi_cnss_kzalloc(spi_drv, data_len);
+		memset(cp.data_buf, 0, data_len);
+		if (cp.data_buf) {
+			memcpy((u8*)cp.data_buf, rx_buf+index, data_len);
+		} else {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError failed to alloc memory\n",__func__);
+			return;
+		}
 	}
-} else {
-	cp.flow_id = ret;
-	cp.data_len = (data_len - ret);
-	cp.data_buf = spi_cnss_kzalloc(spi_drv, data_len);
-	memset(cp.data_buf, 0, data_len);
-	if (cp.data_buf) {
-		memcpy((u8*)cp.data_buf, rx_buf+index, data_len);
-	} else {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError failed to alloc memory\n",__func__);
-		return;
-	}
-}
 	usr = &spi_drv->user[cp.end_point];
 	ret = kfifo_put(&usr->user_fifo, cp);
 	if (ret == 0/*kfifo_len(&usr.user_fifo) == MAX_CLIENT_PKTS*/) {
@@ -1168,14 +1175,19 @@ loop_back:
 		SPI_CNSS_INFO(spi_drv,"%s: data valid, 1st = %x, 2nd = %x\n", __func__, rx_buf[index], rx_buf[index+1]);
 		if(is_rx_data_valid(&rx_buf[index])) {
 			int usr;
-			if (is_peri_cmd(rx_buf[index])) {
+			bool crash_pkt = false;
+			if (rx_buf[index] == 0xFF) {
+				crash_pkt = true;
+				usr = UWB;
+			} else if (is_peri_cmd(rx_buf[index])) {
 				usr = rx_buf[index + 1];
 			} else {
 				usr = get_usr(rx_buf[index]);
 			}
 			if (usr < 0 ||  usr >= MAX_DEV || !spi_drv->user[usr].is_active) {
-				SPI_CNSS_ERR(spi_drv,"%s: Invalid or inactive user:%d. ignore the message\n", __func__, usr);
-				return -EINVAL;
+				SPI_CNSS_ERR(spi_drv,"%s: Invalid or inactive user:%d. change host id to uwb\n", __func__, usr);
+				usr = UWB;
+//				return -EINVAL;
 			}
 			SPI_CNSS_INFO(spi_drv,"%s: data valid, usr = %d\n", __func__, usr);
 			if (spi_drv->user[usr].fifo_full) {
@@ -1185,12 +1197,12 @@ loop_back:
 				}
 			} else {
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
-				spi_cnss_parse_and_enqueue(spi_drv, rx_buf, length);
+				spi_cnss_parse_and_enqueue(spi_drv, rx_buf, length, false);
 				spi_drv->client.CBUF_LEN = 0;
 #else
 				//spi_cnss_parse_and_enqueue(spi_drv, rx_buf, spi_drv->client.CBUF_LEN);
 				if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
-					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, spi_drv->client.CBUF_LEN);
+					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, spi_drv->client.CBUF_LEN, crash_pkt);
 					ret = spi_cnss_clear_clen(spi_drv);
 					if(ret < 0) {
 						SPI_CNSS_ERR(spi_drv,"%s: spi xfer to clear clen failed\n",__func__);
@@ -1198,7 +1210,7 @@ loop_back:
 						spi_drv->client.CBUF_LEN = 0;
 					}
 				} else {
-					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, (spi_drv->client.CBUF_LEN * DATA_WORD_LEN));
+					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, (spi_drv->client.CBUF_LEN * DATA_WORD_LEN), crash_pkt);
 					spi_drv->client.CBUF_LEN = 0;
 				}
 #endif
@@ -1618,9 +1630,9 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 			SPI_CNSS_INFO(spi_drv, "%s: irq enabled\n",__func__);
 			ret = spi_cnss_read_len(spi_drv);
 			if (ret < 0) {
-				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError read len retry failed\n",__func__);
 				spi_drv->ipc_log_enable = false;
 				mutex_unlock(&spi_drv->read_lock);
+				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError read len failed\n",__func__);
 				return ret;
 			}
 
@@ -2272,26 +2284,30 @@ static int validate_dump_magic_and_version(struct spi_cnss_priv *spi_drv,
  * return: zero if valid, -EINVAL otherwise
  */
 static int validate_dump_total_size(struct spi_cnss_priv *spi_drv,
-                                     u32 data_len,
-                                     struct kernel_dump_header *header)
+				    u32 data_len,
+				    struct kernel_dump_header *header)
 {
-	u32 header_size = sizeof(struct kernel_dump_header);
-	u32 metadata_size = header->num_files * sizeof(struct kernel_dump_file_entry);
-	u32 expected_size = header->total_dump_size;
+	u64 header_size = sizeof(struct kernel_dump_header);
+	u64 metadata_size = (u64)header->num_files *
+		sizeof(struct kernel_dump_file_entry);
+	u64 expected_size = header->total_dump_size;
 
-	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Validating size - Received: %u, Expected: %u, Max: %d\n",
-	             __func__, data_len, expected_size, TOTAL_MEM_SIZE);
-	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Header: %u, Metadata: %u, Data: %u\n",
-	             __func__, header_size, metadata_size, expected_size - header_size - metadata_size);
-	if (data_len != expected_size) {
-		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: Invalid total size: received %u, expected %u\n",
-		             __func__, data_len, expected_size);
+	SPI_CNSS_DBG(spi_drv,
+		     "UWBDDR: %s: Validating size - Received: %u, Expected: %llu\n",
+		     __func__, data_len, expected_size);
+	if (expected_size < header_size + metadata_size) {
+		SPI_CNSS_ERR(spi_drv,
+			     "UWBDDR: %s: Invalid dump layout: total %llu smaller than header+metadata %llu\n",
+			     __func__, expected_size, header_size + metadata_size);
 		return -EINVAL;
 	}
-
-	if (data_len > TOTAL_MEM_SIZE) {
-		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: Structured dump too large: %u bytes, max: %d bytes\n",
-		             __func__, data_len, TOTAL_MEM_SIZE);
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Header: %llu, Metadata: %llu, Data: %llu\n",
+		     __func__, header_size, metadata_size,
+		     expected_size - header_size - metadata_size);
+	if (data_len != expected_size) {
+		SPI_CNSS_ERR(spi_drv,
+			     "UWBDDR: %s: Invalid total size: received %u, expected %llu\n",
+			     __func__, data_len, expected_size);
 		return -EINVAL;
 	}
 
@@ -2330,12 +2346,22 @@ static void log_dump_file_metadata(struct spi_cnss_priv *spi_drv,
  * return: zero on success
  */
 static int store_dump_to_ddr(struct spi_cnss_priv *spi_drv,
-                              void *data_buf,
-                              u32 data_len)
+			     const void __user *data_buf,
+			     u32 data_len)
 {
+	if (!spi_cnss_mem_base) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: DDR dump memory is not allocated\n",
+			     __func__);
+		return -ENOMEM;
+	}
+
 	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Storing dump to DDR memory at %p\n",
 	             __func__, spi_cnss_mem_base);
-	memcpy(spi_cnss_mem_base, data_buf, data_len);
+	if (copy_from_user(spi_cnss_mem_base, data_buf, data_len)) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: Failed to copy dump from userspace\n",
+			     __func__);
+		return -EFAULT;
+	}
 
 	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Structured dump stored successfully at %p, size: %u bytes\n",
 	             __func__, spi_cnss_mem_base, data_len);
@@ -2349,17 +2375,19 @@ static int store_dump_to_ddr(struct spi_cnss_priv *spi_drv,
  * spi_cnss_handle_ddr_dump_write: Handle DDR dump write request
  * @spi_drv: pointer to main spi_cnss struct
  * @user_req: pointer to user request
- * @data_buf: pointer to dump data buffer
  * return: data length on success, negative error code otherwise
  */
 static int spi_cnss_handle_ddr_dump_write(struct spi_cnss_priv *spi_drv,
-                                          struct spi_usr_request *user_req,
-                                          void *data_buf)
+					  struct spi_usr_request *user_req)
 {
+	struct kernel_dump_header stack_header;
 	struct kernel_dump_header *header;
+	void *new_mem_base;
+	size_t dump_size;
 	int ret;
+
 	SPI_CNSS_DBG(spi_drv, "UWBDDR: ========== %s: Processing structured dump, size: %u bytes ==========\n",
-	             __func__, user_req->data_len);
+		     __func__, user_req->data_len);
 	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 1 - Validating header size\n", __func__);
 	ret = validate_dump_header_size(spi_drv, user_req->data_len);
 	if (ret < 0) {
@@ -2367,7 +2395,12 @@ static int spi_cnss_handle_ddr_dump_write(struct spi_cnss_priv *spi_drv,
 		return ret;
 	}
 	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 2 - Parsing header\n", __func__);
-	header = (struct kernel_dump_header *)data_buf;
+	if (copy_from_user(&stack_header, user_req->data_buf, sizeof(stack_header))) {
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: FAILED at step 2 - header copy from userspace\n",
+			     __func__);
+		return -EFAULT;
+	}
+	header = &stack_header;
 	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 3 - Validating magic and version\n", __func__);
 	ret = validate_dump_magic_and_version(spi_drv, header);
 	if (ret < 0) {
@@ -2380,16 +2413,43 @@ static int spi_cnss_handle_ddr_dump_write(struct spi_cnss_priv *spi_drv,
 		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: FAILED at step 4 - total size validation\n", __func__);
 		return ret;
 	}
-	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 5 - Storing dump to DDR memory\n", __func__);
-	ret = store_dump_to_ddr(spi_drv, data_buf, user_req->data_len);
+
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 5 - Allocating dump memory\n", __func__);
+	dump_size = (size_t)stack_header.total_dump_size;
+	mutex_lock(&spi_drv->mem_lock);
+	if (spi_cnss_mem_base) {
+		SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Replacing previous dump buffer at %p\n",
+			     __func__, spi_cnss_mem_base);
+		vfree(spi_cnss_mem_base);
+		spi_cnss_mem_base = NULL;
+	}
+
+	new_mem_base = vmalloc(dump_size);
+	if (!new_mem_base) {
+		mutex_unlock(&spi_drv->mem_lock);
+		SPI_CNSS_ERR(spi_drv,
+			     "UWBDDR: %s: FAILED at step 5 - dump buffer allocation for %llu bytes\n",
+			     __func__, stack_header.total_dump_size);
+		return -ENOMEM;
+	}
+	spi_cnss_mem_base = new_mem_base;
+
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 6 - Storing dump to DDR memory\n", __func__);
+	ret = store_dump_to_ddr(spi_drv, user_req->data_buf, user_req->data_len);
 	if (ret < 0) {
-		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: FAILED at step 5 - storing to DDR\n", __func__);
+		vfree(spi_cnss_mem_base);
+		spi_cnss_mem_base = NULL;
+		mutex_unlock(&spi_drv->mem_lock);
+		SPI_CNSS_ERR(spi_drv, "UWBDDR: %s: FAILED at step 6 - storing to DDR\n", __func__);
 		return ret;
 	}
-	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 6 - Logging file metadata\n", __func__);
-	log_dump_file_metadata(spi_drv, data_buf, header);
+	user_req->data_buf = spi_cnss_mem_base;
+	header = (struct kernel_dump_header *)spi_cnss_mem_base;
+	SPI_CNSS_DBG(spi_drv, "UWBDDR: %s: Step 7 - Logging file metadata\n", __func__);
+	log_dump_file_metadata(spi_drv, spi_cnss_mem_base, header);
+	mutex_unlock(&spi_drv->mem_lock);
 	SPI_CNSS_DBG(spi_drv, "UWBDDR: ========== %s: SUCCESS - Dump processing completed, returned: %u bytes ==========\n",
-	             __func__, user_req->data_len);
+		     __func__, user_req->data_len);
 	return user_req->data_len;
 }
 static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t len, loff_t *f_pos)
@@ -2449,6 +2509,14 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		spi_drv->ipc_log_enable = !(user_req->reserved[0] & SPI_CNSS_IPC_LOG_BIT);
 	}
 	if (user_req->cmd == USER_WRITE) {
+		if (user_req->proto_ind == HCI_PACKET_TYPE_CRASH_EVT) {
+			ret = spi_cnss_handle_ddr_dump_write(spi_drv, user_req);
+			if (ret < 0) {
+				spi_drv->ipc_log_enable = false;
+			}
+			return len;
+		}
+
 		data_buf = spi_cnss_kzalloc(spi_drv, user_req->data_len);
 		if (!data_buf) {
 			SPI_CNSS_ERR(spi_drv,"%s: buffer alloc failed\n",__func__);
@@ -2462,11 +2530,6 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 			return -EFAULT;
 		}
 		user_req->data_buf = data_buf;
-		if (user_req->proto_ind == HCI_PACKET_TYPE_CRASH_EVT) {
-			spi_cnss_handle_ddr_dump_write(spi_drv, user_req, data_buf);
-			spi_cnss_kfree(spi_drv, (void **)&data_buf);
-			return len;
-		}
 		spi_cnss_prepare_data_log(spi_drv, "spi write", (char *)data_buf,
 								user_req->data_len, 0, user_req->data_len);
 	} else if (user_req->cmd == SRESET) {
@@ -2822,17 +2885,6 @@ error_class_create:
 	unregister_chrdev_region(MKDEV(spi_cnss_cdev_major, 0), MINORMASK);
 	return ret;
 }
-static int spi_cnss_alloc_memory_regions_for_ddr_dumps(struct spi_cnss_priv *spi_drv)
-{
-	spi_cnss_mem_base = vmalloc(TOTAL_MEM_SIZE);
-	if (!spi_cnss_mem_base) {
-		SPI_CNSS_ERR(spi_drv, "%s Failed to allocate 5MB memory buffer for structured DDR dumps\n", __func__);
-		return -ENOMEM;
-	}
-	SPI_CNSS_DBG(spi_drv, "%s Structured DDR dump memory allocated: %d MB at %p\n",
-	        __func__, TOTAL_MEM_SIZE / (1024 * 1024), spi_cnss_mem_base);
-	return 0;
-}
 static int spi_cnss_probe(struct spi_device *spi)
 {
 	struct spi_cnss_priv *spi_drv;
@@ -2871,10 +2923,6 @@ static int spi_cnss_probe(struct spi_device *spi)
 		/* Default to GANGES if compatible string not recognized */
 		spi_drv->soc = UWB_SOC_GANGES;
 		dev_warn(dev, "Unknown compatible string, defaulting to UWB_SOC_GANGES\n");
-	}
-	ret = spi_cnss_alloc_memory_regions_for_ddr_dumps(spi_drv);
-	if (ret < 0) {
-		return ret;
 	}
 	spi_drv->ddr_dump_region_index = 0;
 	SPI_CNSS_DBG(spi_drv, "%s PID =%d\n", __func__, current->pid);
@@ -2986,9 +3034,12 @@ static void spi_cnss_remove(struct spi_device *spi)
 
 	spi_drv = spi_get_drvdata(spi);
 	SPI_CNSS_DBG(spi_drv, "%s PID =%d\n", __func__, current->pid);
+	mutex_lock(&spi_drv->mem_lock);
 	if (spi_cnss_mem_base) {
 		vfree(spi_cnss_mem_base);
+		spi_cnss_mem_base = NULL;
 	}
+	mutex_unlock(&spi_drv->mem_lock);
 #ifdef CONFIG_SLEEP
 	pm_runtime_disable(spi_drv->dev);
 #endif
@@ -3072,18 +3123,21 @@ static int spi_cnss_runtime_resume(struct device *dev)
 		return 0;
 	}
 	if (spi_drv->client_state == AWAKE) {
+		SPI_CNSS_DBG(spi_drv, "%s: client already awake, no wakeup needed\n",__func__);
 		return 0;
 	}
-	spi_cnss_wakeup_sequence(spi_drv);
-
-	if (spi_drv->client_state != ASLEEP) {
-		SPI_CNSS_DBG(spi_drv, "%s: wakeup client success\n",__func__);
-		return 0;
-	} else {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Failed to wakeup client\n",__func__);
-		spi_drv->ipc_log_enable = false;
-		return -1;
+	if (spi_drv->client_state == ASLEEP) {
+		spi_cnss_wakeup_sequence(spi_drv);
+		if (spi_drv->client_state == AWAKE) {
+			SPI_CNSS_DBG(spi_drv, "%s: wakeup client success\n",__func__);
+			return 0;
+		} else {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Failed to wakeup client\n",__func__);
+			spi_drv->ipc_log_enable = false;
+			return -1;
+		}
 	}
+	return 0;
 #endif
 	SPI_CNSS_ERR(spi_drv, "%s PID=%d\n", __func__, current->pid);
 	return 0;
