@@ -473,6 +473,10 @@ static int btspi_soft_reset(struct btspi_priv *spi_drv)
 			} else {
 				saved_hcint_addr = spi_drv->client.HCINT_BASE_ADDR;
 			}
+			if (atomic_read(&spi_drv->stale_irq_retry_fail_flag)) {
+				atomic_set(&spi_drv->stale_irq_retry_fail_flag, 0);
+				return ret;
+			}
 		} else {
 			/*
 			 * Not a V1 downgrade. The controller team requires that the
@@ -1919,13 +1923,25 @@ static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq)
 				}
 			}
 
-			if (gpio_get_value(spi_drv->gpio) &&
-			    atomic_read(&spi_drv->irq_seq) == seq_before) {
-				BTSPI_ERR(spi_drv,
-					"%s: IRQ still high after %d CRF read retries, proceeding\n",
-					__func__, WRITE_RETRY);
-			}
-		} else if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V1) {
+                        if (gpio_get_value(spi_drv->gpio) &&
+                            atomic_read(&spi_drv->irq_seq) == seq_before) {
+                                /*
+                                 * All retries exhausted and IRQ is still high.
+                                 * Set the boolean failure flag (true=1) so user
+                                 * space can detect this via
+                                 * BTSPI_GET_STALE_IRQ_RETRY_FAIL_CNT ioctl.
+                                 * The flag is cleared back to false in btspi_open().
+                                 */
+                                atomic_set(&spi_drv->stale_irq_retry_fail_flag, 1);
+                                BTSPI_ERR(spi_drv,
+                                        "%s: IRQ still high after %u CRF read retries, "
+                                        "proceeding (stale_irq_retry_fail_flag=true)\n",
+                                        __func__, spi_drv->crf_retry_max);
+                                pr_err("%s: IRQ still high after %u CRF read retries, "
+                                        "proceeding (stale_irq_retry_fail_flag=true)\n",
+                                        __func__, spi_drv->crf_retry_max);
+                        }
+                } else if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V1) {
 			/*
 			 * Use V1 path only when protocol is explicitly V1.
 			 * SPI_PROTOCOL_INVALID is not handled here to avoid
@@ -2703,12 +2719,18 @@ static int btspi_open(struct inode *inode, struct file *filp)
 	 * irq_seq      : reset to 0 so stale-IRQ detection starts from a
 	 *                clean baseline for this session.
 	 */
-	spi_drv->nop_cmd_len  = NOP_CMD_LEN;
-	spi_drv->crf_retry_max = WRITE_RETRY;
-	atomic_set(&spi_drv->irq_seq, 0);
-	BTSPI_DBG(spi_drv, "%s: nop_cmd_len=%u crf_retry_max=%u irq_seq reset\n",
-		  __func__, spi_drv->nop_cmd_len, spi_drv->crf_retry_max);
-	if (!spi_drv->client_init) {
+        spi_drv->nop_cmd_len  = NOP_CMD_LEN;
+        spi_drv->crf_retry_max = WRITE_RETRY;
+        atomic_set(&spi_drv->irq_seq, 0);
+        /*
+         * Clear the stale-IRQ retry failure flag so each BT-on session
+         * starts with a clean slate.  User space reads this via
+         * BTSPI_GET_STALE_IRQ_RETRY_FAIL_CNT ioctl.
+         */
+        atomic_set(&spi_drv->stale_irq_retry_fail_flag, 0);
+        BTSPI_DBG(spi_drv, "%s: nop_cmd_len=%u crf_retry_max=%u irq_seq reset stale_fail_flag cleared\n",
+                  __func__, spi_drv->nop_cmd_len, spi_drv->crf_retry_max);
+        if (!spi_drv->client_init) {
 		spi_drv->client_state = ASLEEP;
 		if ((ret = btspi_controller_init(spi_drv)) < 0 ||
 			(ret = btspi_validate_memory(spi_drv)) < 0) {
@@ -3216,14 +3238,37 @@ static long btspi_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 				}
 				spi_drv->nop_cmd_len = new_len;
 			}
-			BTSPI_ERR(spi_drv, "%s: nop_cmd_len updated to %u\n",
-				  __func__, spi_drv->nop_cmd_len);
-			ret = 0;
+                        BTSPI_ERR(spi_drv, "%s: nop_cmd_len updated to %u\n",
+                                  __func__, spi_drv->nop_cmd_len);
+                        ret = 0;
+                        break;
+        }
+        case BTSPI_GET_STALE_IRQ_RETRY_FAIL_CNT: {
+			/*
+				* Return 1 (true) if the stale-IRQ retry loop was
+				* exhausted at least once this BT-on session, or 0
+				* (false) if it was never hit.
+				* arg is a __user pointer to u32.
+				* The flag is cleared back to 0 in btspi_open().
+				*/
+			u32 fail_flag = (u32)atomic_read(&spi_drv->stale_irq_retry_fail_flag);
+			if (copy_to_user((void __user *)(uintptr_t)arg,
+							&fail_flag, sizeof(fail_flag))) {
+					BTSPI_ERR(spi_drv,
+							"%s: copy_to_user failed for stale_irq_retry_fail_flag\n",
+							__func__);
+					ret = -EFAULT;
+			} else {
+					BTSPI_ERR(spi_drv,
+							"%s: stale_irq_retry_fail_flag=%u\n",
+							__func__, fail_flag);
+					ret = 0;
+			}
 			break;
 		}
 		default:
-			pr_err("%s: Unknown IOCTL cmd (%x)\n", __func__, cmd);
-			break;
+				pr_err("%s: Unknown IOCTL cmd (%x)\n", __func__, cmd);
+				break;
 	}
 	return ret;
 }
@@ -3382,11 +3427,13 @@ static void btspi_init_params(struct btspi_priv *spi_drv)
 	/* Initialize IRQ sequence counter (0 = no IRQ seen yet) */
 	atomic_set(&spi_drv->irq_seq, 0);
 
-	/* Initialize stale-IRQ retry success counter */
-	atomic_set(&spi_drv->stale_irq_retry_success_cnt, 0);
+        /* Initialize stale-IRQ retry success counter */
+        atomic_set(&spi_drv->stale_irq_retry_success_cnt, 0);
 
+        /* Initialize stale-IRQ retry failure flag (0 = no failure yet) */
+        atomic_set(&spi_drv->stale_irq_retry_fail_flag, 0);
 
-	for (i = 0; i < MAX_DEV; i++) {
+        for (i = 0; i < MAX_DEV; i++) {
 		spi_drv->user[i].is_active = false;
 	}
 }

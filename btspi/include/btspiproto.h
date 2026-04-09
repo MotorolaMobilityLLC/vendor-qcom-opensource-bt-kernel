@@ -137,6 +137,14 @@ static int btspi_alloc_count;
  * Default is WRITE_RETRY (2).  Pass 0 to disable retries entirely.
  */
 #define BTSPI_SET_CRF_RETRY    0xBC04
+/*
+ * BTSPI_GET_STALE_IRQ_RETRY_FAIL_CNT: read the cumulative count of times
+ * the CRF_V2 stale-IRQ retry loop was exhausted without the GPIO going low
+ * (i.e. the "IRQ still high after N retries" path was hit).
+ * arg = pointer to u32 in user space; the driver writes the counter value.
+ * Returns 0 on success, -EFAULT if copy_to_user fails.
+ */
+#define BTSPI_GET_STALE_IRQ_RETRY_FAIL_CNT 0xBC05
 #define MAX_NUM_PAGES 15
 #define BTSPI_LOG_DBG_MSG(print, dev, x...) do { \
 if (print) { \
@@ -412,6 +420,16 @@ struct btspi_priv {
 	 * the retry path is exercised across BT-on cycles.
 	 */
 	atomic_t stale_irq_retry_success_cnt;
+		/*
+	 * stale_irq_retry_fail_flag: boolean flag set to 1 (true) when the
+	 * CRF_V2 stale-IRQ retry loop is fully exhausted (all crf_retry_max
+	 * retries consumed) and the GPIO is STILL high at the end.
+	 * Cleared back to 0 (false) at the start of each btspi_open() so
+	 * the flag reflects only the current BT-on session.
+	 * Readable from user space via BTSPI_GET_STALE_IRQ_RETRY_FAIL_CNT ioctl:
+	 *   returns 1 if the failure was seen this session, 0 otherwise.
+	 */
+	atomic_t stale_irq_retry_fail_flag;
 
 };
 #endif //__LINUX_SPI_CNSS_PROTO_H
