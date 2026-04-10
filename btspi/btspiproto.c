@@ -33,6 +33,15 @@
 #define WRITE_RETRY 2
 #define DATA_BYTES_PER_LINE 64
 #define SANITY_CHECK_ITERATION 5
+/*
+ * CRF_IRQ_CLEAR_WAIT_MS: how long (ms) to poll per retry for the IRQ to
+ * clear after a CRF_V2 read.  The wait loop exits early if GPIO goes low
+ * (IRQ de-asserted) OR if irq_seq changes (new IRQ arrived and btspi_irq()
+ * ran).  In practice btspi_irq() is scheduled ~10ms after the GPIO edge, so
+ * this timeout must be > 10ms to give the irq_seq check a chance to fire.
+ * 15ms provides 1.5x margin over the typical 10ms scheduling latency.
+ */
+#define CRF_IRQ_CLEAR_WAIT_MS 15
 u32 slave_config = 0x05000000;
 int user_id = 0xFFFF;
 
@@ -41,6 +50,7 @@ int user_id = 0xFFFF;
 
 #define NUM_OF_TRIALS_DURING_OPEN 10
 #define NUM_OF_TRIALS_DURING_TRANS 2
+#define INVALID_CRF_TRIGGER_PANIC 0x50
 static void btspi_notify_data_avail(struct btspi_user *user);
 static void btspi_reinit_xfer(struct spi_transfer* xfer, int size);
 static int btspi_register_xfer(struct btspi_priv *spi_drv, u8 reg, u8 opcode);
@@ -341,15 +351,41 @@ void btspi_kfree(struct btspi_priv *spi_drv, void **ptr)
 static int btspi_nop_cmd(struct btspi_priv *spi_drv)
 {
 	int ret = -1;
-	BTSPI_DBG(spi_drv, "%s: writing NOP cmd\n",__func__);
+	BTSPI_DBG(spi_drv, "%s: writing NOP cmd\n", __func__);
+
+	/*
+	 * nop_cmd_len == 0 means the upper layer has not yet configured the
+	 * NOP buffer length via BTSPI_SET_NOP_LEN ioctl.  Silently skip the
+	 * NOP write so that wakeup/transfer paths continue to work.
+	 */
+	if (spi_drv->nop_cmd_len == 0) {
+		BTSPI_DBG(spi_drv, "%s: nop_cmd_len=0, skipping NOP\n", __func__);
+		return 0;
+	}
+
 	if (spi_drv->mem_mngr.nop_cmd_buf == NULL) {
 		BTSPI_ERR(spi_drv, "%s: BtSpiError buffer is null\n", __func__);
 		return -ENOMEM;
 	}
-	ret = spi_write(spi_drv->spi, spi_drv->mem_mngr.nop_cmd_buf, NOP_CMD_LEN);
-	if (ret < 0) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiError spi write failed = %d\n",__func__, ret);
-	}
+
+	/*
+	 * Use the dedicated NOP transfer/message (spi_xfer_nop / spi_nop_msg)
+	 * so that NOP commands never share spi_xfer1/spi_msg1 with other paths
+	 * (register reads, CRF reads, IRQ clears, etc.).  This eliminates the
+	 * tx_buf/rx_buf/len aliasing that caused silent data corruption when a
+	 * NOP was issued concurrently with another SPI operation.
+	 *
+	 * spi_xfer_nop is a TX-only transfer: rx_buf stays NULL so the SPI
+	 * core does not try to DMA into an unallocated receive buffer.
+	 */
+	spi_drv->spi_xfer_nop.tx_buf  = spi_drv->mem_mngr.nop_cmd_buf;
+	spi_drv->spi_xfer_nop.rx_buf  = NULL;
+	spi_drv->spi_xfer_nop.len     = spi_drv->nop_cmd_len;
+	spi_drv->spi_xfer_nop.speed_hz = spi_drv->spi_max_freq;
+
+	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_nop_msg);
+	if (ret < 0)
+		BTSPI_ERR(spi_drv, "%s:BtSpiError spi write failed = %d\n", __func__, ret);
 	return ret;
 }
 
@@ -363,10 +399,27 @@ static int btspi_soft_reset(struct btspi_priv *spi_drv)
 	struct spi_transfer *xfer;
 	int ret;
 	u32 addr, val = 0;
+	/*
+	 * Save the current HCINT_BASE_ADDR before calling
+	 * btspi_read_base_context_info().  If the context read fails the
+	 * address fields may be left in an inconsistent state, so we fall
+	 * back to the value that was valid before the call.
+	 */
+	u32 saved_hcint_addr = spi_drv->client.HCINT_BASE_ADDR;
+
 	ret = btspi_read_base_context_info(spi_drv);
 	if (ret < 0) {
-		BTSPI_ERR(spi_drv, "%s: Context base info read failed, ret = %d\n", __func__, ret);
-		return ret;
+		BTSPI_ERR(spi_drv,
+			"%s: Context base info read failed (ret=%d), "
+			"using saved HCINT_BASE_ADDR=0x%x for soft reset\n",
+			__func__, ret, saved_hcint_addr);
+		/*
+		 * Do NOT return here.  The controller team requires that the
+		 * soft-reset write is sent irrespective of whether the context
+		 * read succeeded.  Use the saved address so the write goes to
+		 * a known-good location.
+		 */
+		spi_drv->client.HCINT_BASE_ADDR = saved_hcint_addr;
 	}
 	BTSPI_DBG(spi_drv, "%s", __func__);
 	u8 *soft_reset_buf = btspi_kzalloc(spi_drv, IRQ_WRITE_SIZE);
@@ -504,6 +557,9 @@ static int prepare_notifiers(struct btspi_priv *spi_drv,
 			btspi_nop_cmd(spi_drv);
 	} else if (spi_drv->sleep_enabled && update_hlen &&
 		(spi_drv->client_state != AWAKE || gpio_get_value(spi_drv->gpio) || spi_drv->context_read_pending)) {
+		BTSPI_ERR(spi_drv, "%s: nop reason: client_state=%d(AWAKE=%d) gpio=%d context_read_pending=%d\n",
+			__func__, spi_drv->client_state, AWAKE,
+			gpio_get_value(spi_drv->gpio), spi_drv->context_read_pending);
 		btspi_nop_cmd(spi_drv);
 		BTSPI_DBG(spi_drv, "%s: After nop client state = %d\n",__func__, spi_drv->client_state);
 	}
@@ -573,6 +629,9 @@ static int btspi_build_transfer(struct btspi_priv *spi_drv,
 			btspi_nop_cmd(spi_drv);
 	} else if (spi_drv->sleep_enabled && update_hlen &&
 		(spi_drv->client_state != AWAKE || gpio_get_value(spi_drv->gpio) || spi_drv->context_read_pending)) {
+		BTSPI_ERR(spi_drv, "%s: nop reason: client_state=%d(AWAKE=%d) gpio=%d context_read_pending=%d\n",
+			__func__, spi_drv->client_state, AWAKE,
+			gpio_get_value(spi_drv->gpio), spi_drv->context_read_pending);
 		btspi_nop_cmd(spi_drv);
 		BTSPI_DBG(spi_drv, "%s: After nop client stat = %d\n",__func__, spi_drv->client_state);
 	}
@@ -1538,8 +1597,9 @@ static int btspi_read_v2_crf(struct btspi_priv *spi_drv)
 					(clen_rx_buf[index + 1]) << 8 | clen_rx_buf[index]);
 
 	if (clen > spi_drv->client.CBUF_SIZE || hlen > spi_drv->client.HBUF_SIZE) {
-		BTSPI_ERR(spi_drv,"%s: SpiCnssError invalid clen/hlen\n",__func__);
-		return -EINVAL;
+		BTSPI_ERR(spi_drv,"%s: CLEN = %d, HLEN = %d , invalid clen/hlen got from SoC\n",__func__, clen, hlen);
+		pr_err("%s: SpiCnssError invalid clen/hlen\n",__func__);
+		return -INVALID_CRF_TRIGGER_PANIC;
 	}
 	spi_drv->client.CBUF_LEN = clen;
 	spi_drv->client.HBUF_LEN = hlen;
@@ -1682,8 +1742,126 @@ static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq)
 			ret = btspi_read_base_context_info(spi_drv);
 		}
 		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V2) {
-			// read SPI CRF - only when protocol is explicitly V2
-			ret = btspi_read_v2_crf(spi_drv);
+			/*
+			 * Read CRF_V2.  After a successful read the controller
+			 * should de-assert the IRQ (GPIO goes low).  If GPIO is
+			 * still high we need to decide whether it is a STALE IRQ
+			 * (same IRQ, controller slow to de-assert) or a NEW IRQ
+			 * (controller fired again while we were reading).
+			 *
+			 * irq_seq is incremented by btspi_irq() for every
+			 * confirmed rising edge.  We snapshot it before each CRF
+			 * read and compare after:
+			 *
+			 *   seq unchanged + GPIO high  => stale IRQ
+			 *     -> wait up to CRF_IRQ_CLEAR_WAIT_MS, then retry
+			 *   seq changed   + GPIO high  => new IRQ arrived
+			 *     -> stop; BH will service the new IRQ
+			 *
+			 * The wait loop exits on EITHER condition (GPIO low OR
+			 * new IRQ) so we never spin unnecessarily.
+			 */
+			int crf_retry;
+			u32 seq_before = 0;
+
+			for (crf_retry = 0; crf_retry <= (int)spi_drv->crf_retry_max; crf_retry++) {
+				if (crf_retry > 0)
+					BTSPI_ERR(spi_drv,
+						"%s: stale IRQ retry: re-reading CRF_V2 (attempt %d/%d)\n",
+						__func__, crf_retry + 1, WRITE_RETRY + 1);
+
+				/*
+				 * Snapshot irq_seq BEFORE the SPI transfer so we
+				 * can detect a new IRQ that arrives while the bus
+				 * transaction is in flight.
+				 */
+				smp_rmb();
+				seq_before = atomic_read(&spi_drv->irq_seq);
+
+				ret = btspi_read_v2_crf(spi_drv);
+				BTSPI_DBG(spi_drv, "%s: irq gpio=%d\n",
+					  __func__, gpio_get_value(spi_drv->gpio));
+
+				/*
+				 * Hard SPI bus error: bail immediately.
+				 * -EINVAL (invalid clen/hlen) is handled below.
+				 */
+				if (ret < 0 && ret != -EINVAL)
+					break;
+
+				/* Happy path: IRQ de-asserted after CRF read */
+				if (!gpio_get_value(spi_drv->gpio)) {
+					if (crf_retry > 0)
+						atomic_inc(&spi_drv->stale_irq_retry_success_cnt);
+					break;
+				}
+
+				/*
+				 * GPIO still high.  Check whether a new IRQ
+				 * arrived while the CRF transfer was in flight.
+				 */
+				smp_rmb();
+				if (atomic_read(&spi_drv->irq_seq) != seq_before) {
+					BTSPI_ERR(spi_drv,
+						"%s: GPIO high but new IRQ arrived during CRF read "
+						"(seq %u -> %u) — not stale, leaving for BH\n",
+						__func__, seq_before,
+						atomic_read(&spi_drv->irq_seq));
+					if (crf_retry > 0)
+						atomic_inc(&spi_drv->stale_irq_retry_success_cnt);
+					break;
+				}
+
+				/* Same seq: stale/stuck IRQ */
+				if (crf_retry < (int)spi_drv->crf_retry_max) {
+					unsigned long timeout =
+						jiffies + msecs_to_jiffies(CRF_IRQ_CLEAR_WAIT_MS);
+
+					BTSPI_ERR(spi_drv,
+						"%s: stale IRQ (gpio high, seq unchanged %u), "
+						"waiting up to %d ms before retry %d\n",
+						__func__, seq_before,
+						CRF_IRQ_CLEAR_WAIT_MS, crf_retry + 1);
+					/*
+					 * Poll until GPIO goes low OR a new IRQ
+					 * arrives (irq_seq changes) OR timeout.
+					 * Exiting on either of the first two means
+					 * we can move forward immediately without
+					 * waiting for the full timeout.
+					 */
+					while (gpio_get_value(spi_drv->gpio) &&
+					       time_before(jiffies, timeout) &&
+					       atomic_read(&spi_drv->irq_seq) == seq_before)
+						usleep_range(500, 1000);
+
+					if (!gpio_get_value(spi_drv->gpio)) {
+						BTSPI_ERR(spi_drv,
+							"%s: IRQ went low after wait (attempt %d)\n",
+							__func__, crf_retry + 1);
+						atomic_inc(&spi_drv->stale_irq_retry_success_cnt);
+						break;
+					}
+
+					smp_rmb();
+					if (atomic_read(&spi_drv->irq_seq) != seq_before) {
+						BTSPI_ERR(spi_drv,
+							"%s: new IRQ arrived during wait "
+							"(seq %u -> %u), stopping retry\n",
+							__func__, seq_before,
+							atomic_read(&spi_drv->irq_seq));
+						atomic_inc(&spi_drv->stale_irq_retry_success_cnt);
+						break;
+					}
+					/* Timeout with same seq: still stale, loop to re-read CRF */
+				}
+			}
+
+			if (gpio_get_value(spi_drv->gpio) &&
+			    atomic_read(&spi_drv->irq_seq) == seq_before) {
+				BTSPI_ERR(spi_drv,
+					"%s: IRQ still high after %d CRF read retries, proceeding\n",
+					__func__, WRITE_RETRY);
+			}
 		} else if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_V1) {
 			/*
 			 * Use V1 path only when protocol is explicitly V1.
@@ -2200,6 +2378,15 @@ static irqreturn_t btspi_irq(int irq, void *data)
 		spi_drv->state_transition = false;
 	}
 
+	/*
+	 * Bump the IRQ sequence counter so that btspi_read_context_info()
+	 * can tell whether a GPIO-high seen after a CRF read belongs to
+	 * THIS new IRQ (not stale) or to the same IRQ it just tried to
+	 * clear (stale/stuck).  Must be visible before bh_pending is set.
+	 */
+	atomic_inc(&spi_drv->irq_seq);
+	smp_wmb();
+
 	/* Mark BH work as pending with a barrier to ensure visibility on all CPUs */
 	atomic_set(&spi_drv->bh_pending, 1);
 	smp_wmb();
@@ -2415,7 +2602,9 @@ static int btspi_open(struct inode *inode, struct file *filp)
 		pr_err("%s: btspi is null\n",__func__);
 		return -ENODEV;
 	}
-	BTSPI_ERR(spi_drv, "%s: *** BT ON START *** rc=%d PID=%d\n", __func__, rc, current->pid);
+	BTSPI_ERR(spi_drv, "%s: *** BT ON START *** rc=%d PID=%d stale_irq_retry_success_cnt=%d\n",
+		  __func__, rc, current->pid,
+		  atomic_read(&spi_drv->stale_irq_retry_success_cnt));
 	mutex_lock(&spi_drv->state_lock);
  	usr = &spi_drv->user[rc];
 	if (usr->is_active) {
@@ -2439,6 +2628,23 @@ static int btspi_open(struct inode *inode, struct file *filp)
 	spi_drv->spi_protocol_ver = SPI_PROTOCOL_INVALID;
 	spi_drv->client.HBUF_LEN = 0;
 	spi_drv->read_pending = false;
+	/*
+	 * Reset per-session tunable parameters to their defaults on every
+	 * open() so that a previous session's ioctl overrides do not bleed
+	 * into the next BT-on cycle.
+	 *
+	 * nop_cmd_len  : restored to NOP_CMD_LEN (100 bytes).  The buffer
+	 *                was (re-)allocated by btspi_allocate_memory() above,
+	 *                so it is safe to set the length back to the default.
+	 * crf_retry_max: restored to WRITE_RETRY (2).
+	 * irq_seq      : reset to 0 so stale-IRQ detection starts from a
+	 *                clean baseline for this session.
+	 */
+	spi_drv->nop_cmd_len  = NOP_CMD_LEN;
+	spi_drv->crf_retry_max = WRITE_RETRY;
+	atomic_set(&spi_drv->irq_seq, 0);
+	BTSPI_DBG(spi_drv, "%s: nop_cmd_len=%u crf_retry_max=%u irq_seq reset\n",
+		  __func__, spi_drv->nop_cmd_len, spi_drv->crf_retry_max);
 	if (!spi_drv->client_init) {
 		spi_drv->client_state = ASLEEP;
 		if ((ret = btspi_controller_init(spi_drv)) < 0 ||
@@ -2910,6 +3116,46 @@ static long btspi_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		case BTSPI_SET_CLK_FREQ:{
 			spi_drv->spi_max_freq = (u32)arg * 1000000;
 			pr_info("%s: set_spi_clk_cmd_ with arg %ld spi_max_freq %u\n", __func__, arg, spi_drv->spi_max_freq);
+			ret = 0;
+			break;
+		}
+		case BTSPI_SET_CRF_RETRY: {
+			/*
+			 * Update the maximum number of CRF_V2 re-read retries
+			 * for stale/stuck IRQ detection.  Default is WRITE_RETRY (2).
+			 * Pass 0 to disable retries entirely.
+			 */
+			spi_drv->crf_retry_max = (u32)arg;
+			BTSPI_ERR(spi_drv, "%s: crf_retry_max updated to %u\n",
+				  __func__, spi_drv->crf_retry_max);
+			ret = 0;
+			break;
+		}
+		case BTSPI_SET_NOP_LEN: {
+			u32 new_len = (u32)arg;
+			/*
+			 * Reallocate nop_cmd_buf to the requested size.
+			 * Default is NOP_CMD_LEN (100) set during btspi_allocate_memory.
+			 * new_len == 0 disables NOP (buffer freed, nop_cmd_len = 0).
+			 */
+			if (spi_drv->mem_mngr.nop_cmd_buf)
+				btspi_kfree(spi_drv, (void **)&spi_drv->mem_mngr.nop_cmd_buf);
+			spi_drv->nop_cmd_len = 0;
+			if (new_len > 0) {
+				spi_drv->mem_mngr.nop_cmd_buf =
+					btspi_kzalloc(spi_drv, new_len);
+				if (!spi_drv->mem_mngr.nop_cmd_buf) {
+					BTSPI_ERR(spi_drv,
+						"%s: nop_cmd_buf alloc failed for len %u\n",
+						__func__, new_len);
+					ret = -ENOMEM;
+					break;
+				}
+				spi_drv->nop_cmd_len = new_len;
+			}
+			BTSPI_ERR(spi_drv, "%s: nop_cmd_len updated to %u\n",
+				  __func__, spi_drv->nop_cmd_len);
+			ret = 0;
 			break;
 		}
 		default:
@@ -3049,9 +3295,32 @@ static void btspi_init_params(struct btspi_priv *spi_drv)
 	spi_message_init(&spi_drv->spi_tx_msg1);
 	spi_message_add_tail(&spi_drv->spi_tx_xfer1, &spi_drv->spi_tx_msg1);
 
+	spi_message_init(&spi_drv->spi_nop_msg);
+	spi_message_add_tail(&spi_drv->spi_xfer_nop, &spi_drv->spi_nop_msg);
+
 	/* Initialize activity tracking fields */
 	spi_drv->last_tx_time = 0;
 	spi_drv->last_irq_time = 0;
+
+	/*
+	 * nop_cmd_len defaults to NOP_CMD_LEN (100 bytes) matching the buffer
+	 * allocated in btspi_allocate_memory().  Upper layer can override via
+	 * BTSPI_SET_NOP_LEN ioctl after open().
+	 */
+	spi_drv->nop_cmd_len = NOP_CMD_LEN;
+
+	/*
+	 * crf_retry_max: maximum CRF_V2 re-read retries for stale/stuck IRQ.
+	 * Defaults to WRITE_RETRY (2).  Upper layer can override via
+	 * BTSPI_SET_CRF_RETRY ioctl after open().
+	 */
+	spi_drv->crf_retry_max = WRITE_RETRY;
+
+	/* Initialize IRQ sequence counter (0 = no IRQ seen yet) */
+	atomic_set(&spi_drv->irq_seq, 0);
+
+	/* Initialize stale-IRQ retry success counter */
+	atomic_set(&spi_drv->stale_irq_retry_success_cnt, 0);
 
 
 	for (i = 0; i < MAX_DEV; i++) {
