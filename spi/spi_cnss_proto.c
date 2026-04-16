@@ -248,7 +248,6 @@ static void spi_cnss_parse_and_enqueue(struct spi_cnss_priv *spi_drv,
 		cp.flow_id = ret;
 		cp.data_len = (data_len - ret);
 		cp.data_buf = spi_cnss_kzalloc(spi_drv, data_len);
-		memset(cp.data_buf, 0, data_len);
 		if (cp.data_buf) {
 			memcpy((u8*)cp.data_buf, rx_buf+index, data_len);
 		} else {
@@ -684,8 +683,7 @@ static int spi_cnss_prepare_xfer(struct spi_cnss_priv *spi_drv,
 		if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
 			memset(tx_buf, 0, spi_drv->client.HBUF_SIZE);
 		} else {
-			//HBUF_SIZE + 4 byte hlen, 4 byte addr, 1 byte opcode + byte alignment
-			memset(tx_buf, 0, alloc_size + 2*HLEN_MEM_SIZE);
+			memset(tx_buf, 0, alloc_size);
 		}
 		cmnd = SPI_WRITE_OPCODE;
 		memcpy(tx_buf + offset, &cmnd, sizeof(cmnd));
