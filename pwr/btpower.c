@@ -423,6 +423,12 @@ static struct pwr_data vreg_info_wcn8850 = {
 	.platform_num_vregs = ARRAY_SIZE(platform_vregs_info_wcn8850),
 };
 
+static struct pwr_data vreg_info_wcn8841 = {
+	.compatible = "qcom,wcn8841-bt",
+	.platform_vregs = platform_vregs_info_wcn8850,
+	.platform_num_vregs = ARRAY_SIZE(platform_vregs_info_wcn8850),
+};
+
 static const struct of_device_id bt_power_match_table[] = {
 	{	.compatible = "qcom,qca6174", .data = &vreg_info_qca6174},
 	{	.compatible = "qcom,wcn3990", .data = &vreg_info_wcn399x},
@@ -438,6 +444,7 @@ static const struct of_device_id bt_power_match_table[] = {
 	{	.compatible = "qcom,wcn786x", .data = &vreg_info_wcn786x},
 	{	.compatible = "qcom,wcn7750-bt", .data = &bt_vreg_info_wcn7750},
 	{	.compatible = "qcom,wcn8850-bt", .data = &vreg_info_wcn8850},
+	{	.compatible = "qcom,wcn8841-bt", .data = &vreg_info_wcn8841},
 	{	.compatible = "qcom,wcn7760-bt", .data = &vreg_info_cologne},
 	{},
 };
@@ -2071,7 +2078,9 @@ static int bt_power_probe(struct platform_device *pdev)
 							of_property_read_bool(pdev->dev.of_node,
 							"qcom,wcn786x") ||
 							of_property_read_bool(pdev->dev.of_node,
-							"qcom,wcn8850-bt");
+							"qcom,wcn8850-bt") ||
+							of_property_read_bool(pdev->dev.of_node,
+							"qcom,wcn8841-bt");
 	pr_info("%s: is_multi_tech_soc_dt = %d\n", __func__, pwr_data->is_multi_tech_soc_dt);
 
 	pwr_data->workq = alloc_workqueue("workq", WQ_HIGHPRI, WQ_DFL_ACTIVE);
@@ -2146,7 +2155,8 @@ static int bt_power_probe(struct platform_device *pdev)
 
 	bt_power_pdc_init_params(pwr_data);
 	btpower_aop_mbox_init(pwr_data);
-	if(of_property_read_bool(pdev->dev.of_node, "qcom,wcn8850-bt"))
+	if (of_property_read_bool(pdev->dev.of_node, "qcom,wcn8850-bt") ||
+		of_property_read_bool(pdev->dev.of_node, "qcom,wcn8841-bt"))
 		bt_power_get_transport(&(pdev->dev));
 
 	probe_finished = true;
