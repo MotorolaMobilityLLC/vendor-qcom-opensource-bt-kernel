@@ -124,6 +124,19 @@ static int btspi_alloc_count;
 #define BTSPI_SET_SLEEP_STATUS 0xBC00
 #define BTSPI_CONFIGURE_SPI_LOG 0xBC01
 #define BTSPI_SET_CLK_FREQ     0xBC02
+/*
+ * BTSPI_SET_NOP_LEN: set the NOP command buffer length.
+ * arg = desired NOP payload length in bytes (0 = disable NOP).
+ * Must be called after btspi_open() before any NOP is needed.
+ * The driver re-allocates nop_cmd_buf to the requested size.
+ */
+#define BTSPI_SET_NOP_LEN      0xBC03
+/*
+ * BTSPI_SET_CRF_RETRY: set the maximum number of CRF_V2 re-read retries
+ * when the IRQ GPIO stays high after a CRF read (stale/stuck IRQ).
+ * Default is WRITE_RETRY (2).  Pass 0 to disable retries entirely.
+ */
+#define BTSPI_SET_CRF_RETRY    0xBC04
 #define MAX_NUM_PAGES 15
 #define BTSPI_LOG_DBG_MSG(print, dev, x...) do { \
 if (print) { \
@@ -302,6 +315,9 @@ struct btspi_priv {
 	struct spi_transfer spi_xfer1;
 	struct spi_message spi_tx_msg1;
 	struct spi_transfer spi_tx_xfer1;
+	/* Dedicated message/transfer for NOP commands (never shared with other paths) */
+	struct spi_message spi_nop_msg;
+	struct spi_transfer spi_xfer_nop;
 	struct btspi_chrdev chrdev;
 	struct btspi_user user[MAX_DEV];
 	struct list_head tx_list;
@@ -362,6 +378,40 @@ struct btspi_priv {
 	/* Activity tracking fields for suspend decisions */
 	unsigned long last_tx_time;
 	unsigned long last_irq_time;
+
+	/*
+	 * nop_cmd_len: length of the NOP command buffer.
+	 * Defaults to 0 (NOP disabled).  Updated at runtime via the
+	 * BTSPI_SET_NOP_LEN ioctl which also re-allocates nop_cmd_buf.
+	 */
+	u32 nop_cmd_len;
+	/* Maximum CRF_V2 re-read retries for stale IRQ; default = WRITE_RETRY */
+	u32 crf_retry_max;
+
+	/*
+	 * irq_seq: monotonically increasing counter, incremented in btspi_irq()
+	 * for every confirmed new rising-edge IRQ (after the stale-IRQ filter).
+	 *
+	 * Used by btspi_read_v2_crf() to distinguish a stale/stuck IRQ from a
+	 * brand-new IRQ that arrived while CRF was being read:
+	 *
+	 *   seq_before = irq_seq          <- snapshot before CRF SPI transfer
+	 *   <do CRF read>
+	 *   if (gpio still high) {
+	 *       if (irq_seq != seq_before) -> new IRQ arrived, not stale, stop
+	 *       else                       -> stale IRQ, wait and retry CRF read
+	 *   }
+	 */
+	atomic_t irq_seq;
+
+	/*
+	 * stale_irq_retry_success_cnt: cumulative count of times a stale/stuck
+	 * IRQ was successfully resolved by re-reading CRF_V2 on retry attempt
+	 * 2 or 3 (crf_retry > 0).  Incremented in btspi_read_context_info()
+	 * and printed in btspi_open() so the field engineer can see how often
+	 * the retry path is exercised across BT-on cycles.
+	 */
+	atomic_t stale_irq_retry_success_cnt;
 
 };
 #endif //__LINUX_SPI_CNSS_PROTO_H

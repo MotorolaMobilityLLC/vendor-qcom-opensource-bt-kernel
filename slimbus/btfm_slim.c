@@ -516,11 +516,11 @@ int btfm_slim_hw_deinit(struct btfmslim *btfmslim)
 }
 
 #if IS_ENABLED (CONFIG_BTFM_SLIM)
-void btfm_slim_get_hwep_details(struct slim_device *dev, struct btfmslim *btfm_slim)
+static void btfm_slim_get_hwep_details(struct slim_device *dev, struct btfmslim *btfm_slim)
 {
 }
 #else
-void btfm_slim_get_hwep_details(struct slim_device *slim, struct btfmslim *btfm_slim)
+static void btfm_slim_get_hwep_details(struct slim_device *slim, struct btfmslim *btfm_slim)
 {
 	struct device_node *np = slim->dev.of_node;
 	const __be32 *prop;
@@ -586,6 +586,7 @@ static int btfm_slim_status(struct slim_device *sdev,
 
 #if IS_ENABLED(CONFIG_BTFM_SLIM)
 	if (!is_registered) {
+		btfm_slim_get_hwep_details(sdev, btfm_slim);
 		ret = btfm_slim_register_codec(btfm_slim);
 	}
 #else

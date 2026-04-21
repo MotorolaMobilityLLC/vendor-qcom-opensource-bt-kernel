@@ -191,3 +191,33 @@ def define_hamoa():
         "CONFIG_BTFM_SLIM",
     ]
   )
+def define_lahaina():
+    define_bt_modules(
+       target = "lahaina",
+       modules = [
+           "btpower",
+           "bt_fm_slim",
+           "radio-i2c-rtc6226-qca",
+        ],
+    config_options = [
+       "CONFIG_MSM_BT_POWER",
+       "CONFIG_BTFM_SLIM",
+       "CONFIG_I2C_RTC6226_QCA",
+    ]
+  )
+
+def define_hamoa_la():
+    define_bt_modules(
+        target = "hamoa_la",
+        modules = [
+            "btpower",
+            "radio-i2c-rtc6226-qca",
+            "bt_fm_slim",
+         ],
+         config_options = [
+             "CONFIG_MSM_BT_POWER",
+             "CONFIG_I2C_RTC6226_QCA",
+             "CONFIG_BTFM_SLIM",
+             # "CONFIG_FMD_ENABLE",  # Commented out - cnss_utils dependency not available for hamoa_la
+        ]
+    )

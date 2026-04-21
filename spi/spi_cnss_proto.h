@@ -6,6 +6,8 @@
 #ifndef __LINUX_SPI_CNSS_PROTO_H
 #define __LINUX_SPI_CNSS_PROTO_H
 
+/* Enable SPI timing optimizations (kthread workers + SCHED_FIFO priorities) */
+#define CONFIG_SPI_TIMING_OPTIMIZATION
 #include <linux/cdev.h>
 #include <linux/types.h>
 #include <linux/spi/spi.h>
@@ -15,6 +17,7 @@
 #include <linux/timer.h>
 #include <linux/ipc_logging.h>
 #include "spi_cnss.h"
+
 
 #define MAX_DEV 2
 #define MAX_INIT_RETRY 2
@@ -291,8 +294,13 @@ struct spi_cnss_priv {
 	struct mutex sleep_lock;
 	struct spi_usr_request usr_req;
 	struct completion sync_wait;
+#ifdef CONFIG_SPI_TIMING_OPTIMIZATION
+	struct kthread_work bh_work;
+	struct kthread_worker *bh_worker;
+#else
 	struct work_struct bh_work;
 	struct workqueue_struct *bh_work_wq;
+#endif
 	struct work_struct sleep_work;
 	struct workqueue_struct *sleep_wq;
 	atomic_t rx_avail;
