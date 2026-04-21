@@ -2943,6 +2943,7 @@ static ssize_t btspi_read(struct file *filp, char __user *buf, size_t count, lof
 
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv,"%s: Err wait interrupt ret=%d\n",__func__, ret);
+		return ret;
 	}
 
 	/* Serialize rskb access with btspi_release() to prevent NULL deref in btspi_kfree(). */
