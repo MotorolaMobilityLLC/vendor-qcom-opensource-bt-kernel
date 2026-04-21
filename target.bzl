@@ -222,3 +222,14 @@ def define_hamoa_la():
              # "CONFIG_FMD_ENABLE",  # Commented out - cnss_utils dependency not available for hamoa_la
         ]
     )
+
+def define_pebble_le():
+    define_bt_modules(
+        target = "pebble-le",
+        modules = [
+            "btpower",
+        ],
+        config_options = [
+            "CONFIG_MSM_BT_POWER",
+        ]
+    )
