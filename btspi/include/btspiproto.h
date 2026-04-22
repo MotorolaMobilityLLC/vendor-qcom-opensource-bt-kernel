@@ -273,6 +273,9 @@ struct btspi_user {
 	wait_queue_head_t readwq;
 	DECLARE_KFIFO(user_fifo, struct spi_client_request, MAX_CLIENT_PKTS);
 	struct completion sync_wait;
+	/* Signaled at the end of btspi_release() after all cleanup.
+	 * btspi_shutdown() waits on this before calling btspi_remove(). */
+	struct completion release_done;
 
 	struct spi_client_request *rskb;
 	unsigned char *rdata;
