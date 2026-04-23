@@ -333,7 +333,7 @@ void* btspi_kzalloc(struct btspi_priv *spi_drv, int size)
 void btspi_kfree(struct btspi_priv *spi_drv, void **ptr)
 {
 	mutex_lock(&spi_drv->mem_lock);
-	if (*ptr) {
+	if (ptr && *ptr) {
 		atomic_dec(&spi_drv->spi_alloc_cnt);
 		BTSPI_DBG(spi_drv, "%s: Freeing mem %p Remained allocated buffers:%d\n",
 			  __func__, *ptr, atomic_read(&spi_drv->spi_alloc_cnt));
@@ -2943,15 +2943,28 @@ static ssize_t btspi_read(struct file *filp, char __user *buf, size_t count, lof
 
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv,"%s: Err wait interrupt ret=%d\n",__func__, ret);
+		return ret;
 	}
+
+	/* Serialize rskb access with btspi_release() to prevent NULL deref in btspi_kfree(). */
+	mutex_lock(&spi_drv->state_lock);
+
 	if (!usr->rskb && atomic_read(&usr->rx_avail)) {
 		BTSPI_DBG(spi_drv,"%s: data available to read\n",__func__);
 		usr->rskb = kzalloc(sizeof(struct spi_client_request), GFP_ATOMIC);
+		if (!usr->rskb) {
+			/* kzalloc failed: kfifo_get(NULL) would corrupt memory. */
+			BTSPI_ERR(spi_drv, "%s:BtSpiError rskb alloc failed\n",
+				  __func__);
+			mutex_unlock(&spi_drv->state_lock);
+			return -ENOMEM;
+		}
 		ret = kfifo_get(&usr->user_fifo, usr->rskb);
 		if (!ret) {
 			BTSPI_ERR(spi_drv, "%s:BtSpiError fifo is empty (?)\n",__func__);
 			kfree(usr->rskb);
 			usr->rskb = NULL;
+			mutex_unlock(&spi_drv->state_lock);
 			return -EAGAIN;
 		}
 
@@ -2961,13 +2974,15 @@ static ssize_t btspi_read(struct file *filp, char __user *buf, size_t count, lof
 
 	if (!usr->rskb) {
 		BTSPI_ERR(spi_drv, "%s:no data to read from fifo (?)\n",__func__);
+		mutex_unlock(&spi_drv->state_lock);
 		return -EAGAIN;
 	}
-	
+
 	use = min_t(size_t, count, usr->rdata_len);
 	ret = copy_to_user(buf, usr->rdata, use);
 	if (ret) {
 		BTSPI_ERR(spi_drv,"%s: copy to user databuf failed\n",__func__);
+		mutex_unlock(&spi_drv->state_lock);
 		return -EAGAIN;
 	}
 
@@ -2979,12 +2994,15 @@ static ssize_t btspi_read(struct file *filp, char __user *buf, size_t count, lof
 
 	if (!usr->rdata_len) {
 		atomic_dec(&usr->rx_avail);
+		/* state_lock held: rskb is guaranteed non-NULL here. */
 		btspi_kfree(spi_drv, (void **)&usr->rskb->data_buf);
 		kfree(usr->rskb);
 		usr->rdata = NULL;
 		usr->rskb = NULL;
 	}
 	ret = (ret < 0) ? ret : use;
+
+	mutex_unlock(&spi_drv->state_lock);
 
 	if (usr->fifo_full == true) {
 #ifdef CONFIG_SLEEP
@@ -3138,6 +3156,8 @@ static int btspi_release(struct inode *inode, struct file *filp)
 		//spi_drv->client.HBUF_LEN = 0;
 		spi_drv->is_btspi_log_disabled = false;
 		atomic_set(&usr->rx_avail, 0);
+		/* Serialize with btspi_read(): wait for any in-progress read to finish. */
+		mutex_lock(&spi_drv->state_lock);
 		if (usr->rskb) {
 			btspi_kfree(spi_drv, (void **)&usr->rskb->data_buf);
 			kfree(usr->rskb);
@@ -3145,6 +3165,7 @@ static int btspi_release(struct inode *inode, struct file *filp)
 		usr->rskb = NULL;
 		usr->rdata_len = 0;
 		usr->rdata = NULL;
+		mutex_unlock(&spi_drv->state_lock);
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 #if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
 		del_timer_sync(&spi_drv->client_sleep_timer);
