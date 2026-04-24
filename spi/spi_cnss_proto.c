@@ -1721,16 +1721,16 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 			index +=4;
 			spi_drv->client.CBUF_SIZE = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
 			SPI_CNSS_ERR(spi_drv, "%s: spi_protocol_version = %d\n",__func__, spi_drv->protocol_version);
-			if (spi_drv->protocol_version == 0x02) {
+			if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V2) {
 				spi_drv->client.HCINT_BASE_ADDR = spi_drv->client.buffer_pointer;
 				spi_drv->client.CHINT_BASE_ADDR = spi_drv->client.HCINT_BASE_ADDR + 4;
 				spi_drv->client.CBUF_LEN_ADDR =  spi_drv->client.CHINT_BASE_ADDR + 4;
 				spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.CBUF_LEN_ADDR + 4;
 				spi_drv->client.HBUF_BASE_ADDR =  spi_drv->client.HBUF_LEN_ADDR + 4;
 				spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.buffer_pointer + 0x80;
-				//spi_cnss_reallocate_memory(spi_drv);
+
 				spi_cnss_allocate_memory(spi_drv);
-			} else {
+			} else if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
 				index += 4;
 				spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
 				index += 4;
@@ -1741,6 +1741,9 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 				spi_drv->client.HBUF_BASE_ADDR = spi_drv->client.HBUF_LEN_ADDR + sizeof(u32);
 				spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.HBUF_BASE_ADDR + spi_drv->client.HBUF_SIZE;
 				spi_cnss_allocate_memory(spi_drv);
+			} else {
+				SPI_CNSS_ERR(spi_drv,"Invalid spi protocol version %d\n", spi_drv->protocol_version);
+				return -1;
 			}
 			SPI_CNSS_DBG(spi_drv,"%s: HBUF_SIZE = %x, CBUF_SIZE = %x\n", __func__, spi_drv->client.HBUF_SIZE, spi_drv->client.CBUF_SIZE);
 			SPI_CNSS_DBG(spi_drv,"%s: buffer_pointer = %x, CBUF_LEN_ADDR = %x, HBUF_LEN_ADDR = %x\n",
@@ -2531,7 +2534,8 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 	}
 	if (user_req->proto_ind != HCI_PACKET_TYPE_CRASH_EVT) {
 		length_check = is_peri_cmd(user_req->proto_ind)?2:1;//2 bytes  for peri and 1 for uci
-		if (user_req->data_len > (spi_drv->client.HBUF_SIZE - length_check)) {
+		if (spi_drv->client.HBUF_SIZE < length_check ||
+			user_req->data_len > (spi_drv->client.HBUF_SIZE - length_check)) {
 			//2 bytes for proto byte and host id
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError invalid payload length: %d\n",__func__, user_req->data_len);
 			return -EINVAL;
