@@ -74,6 +74,7 @@ void spi_cnss_kfree(struct spi_cnss_priv *spi_drv, void **ptr);
 
 static void spi_cnss_wakeup_sequence(struct spi_cnss_priv *spi_drv);
 static int spi_cnss_send_byte_cmd(struct spi_cnss_priv *spi_drv, int cmd);
+static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq);
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 extern int spi_stub_driver_read(u8 *tx_buf, u8 *rx_buf);
 extern bool spi_stub_driver_process_incoming_cmd(u8* tx_buf, u8* rx_buf, u8 cmd_len);
@@ -459,6 +460,19 @@ static int spi_cnss_soft_reset(struct spi_cnss_priv *spi_drv)
 	u32 addr,val = 0;
 	SPI_CNSS_DBG(spi_drv,"%s",__func__);
 
+	/* Call read context info before soft reset with irq = false */
+
+	if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V2) {
+		spi_drv->context_read_before_reset = true;
+		ret = spi_cnss_read_context_info(spi_drv, false);
+		if (ret < 0) {
+			SPI_CNSS_ERR(spi_drv, "%s: read context info failed = %d\n", __func__, ret);
+			spi_drv->context_read_before_reset = false;
+			spi_drv->ipc_log_enable = false;
+			return ret;
+		}
+		spi_drv->context_read_before_reset = false;
+	}
 	u8* soft_reset_buf = spi_cnss_kzalloc(spi_drv, IRQ_WRITE_SIZE);
 
 	if (!soft_reset_buf) {
@@ -475,21 +489,21 @@ static int spi_cnss_soft_reset(struct spi_cnss_priv *spi_drv)
 	xfer = &spi_drv->spi_xfer1;
 	spi_cnss_reinit_xfer(xfer, 1);
 
-	xfer->tx_buf = &soft_reset_buf;
+	xfer->tx_buf = soft_reset_buf;
 	xfer->len = IRQ_WRITE_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
-	//ret = spi_cnss_single_transfer(spi_drv);
+
 	ret = spi_cnss_single_transfer(spi_drv, &spi_drv->spi_msg1);
 	if (ret < 0) {
 		SPI_CNSS_ERR(spi_drv,"%s: write failed =  %d\n",__func__, ret);
 		spi_drv->ipc_log_enable = false;
 		goto end;
 	}
-	ret = spi_cnss_nop_cmd(spi_drv);
+	/*ret = spi_cnss_nop_cmd(spi_drv);
 	if (ret < 0) {
 		SPI_CNSS_ERR(spi_drv,"%s: NOP failed = %d\n",__func__, ret);
 		spi_drv->ipc_log_enable = false;
-	}
+	}*/
 	if (atomic_read(&spi_drv->stale_irq_retry_fail_flag)) {
 		atomic_set(&spi_drv->stale_irq_retry_fail_flag, 0);
 	}
@@ -1845,6 +1859,7 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 		u8 *txbuf,*rxbuf, cmd = 0;
 		u32 addr = 0;
 		u8 index =0;
+		int proto_ver = 0;
 		if (is_irq && atomic_read(&protocol_switch_request))  {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError protocol_switch_request\n",__func__);
 			atomic_set(&protocol_switch_request, 0);
@@ -1885,6 +1900,9 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 			spi_drv->ipc_log_enable = false;
 			return ret;
 		}
+		if (spi_drv->context_read_before_reset) {
+			proto_ver = spi_drv->protocol_version;
+		}
 		SPI_CNSS_DBG(spi_drv, "%s: calling single transfer\n",__func__);
 		if (rxbuf != NULL) {
 			index = FREAD_TX_SIZE;
@@ -1898,14 +1916,19 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 			spi_drv->client.CBUF_SIZE = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
 			SPI_CNSS_ERR(spi_drv, "%s: spi_protocol_version = %d\n",__func__, spi_drv->protocol_version);
 			if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V2) {
-				spi_drv->client.HCINT_BASE_ADDR = spi_drv->client.buffer_pointer;
-				spi_drv->client.CHINT_BASE_ADDR = spi_drv->client.HCINT_BASE_ADDR + 4;
-				spi_drv->client.CBUF_LEN_ADDR =  spi_drv->client.CHINT_BASE_ADDR + 4;
-				spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.CBUF_LEN_ADDR + 4;
-				spi_drv->client.HBUF_BASE_ADDR =  spi_drv->client.HBUF_LEN_ADDR + 4;
+				index += 4;
+				spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
+				index += 4;
+				spi_drv->client.CHINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
+				//spi_drv->client.HCINT_BASE_ADDR = spi_drv->client.buffer_pointer;
+				//spi_drv->client.CHINT_BASE_ADDR = spi_drv->client.HCINT_BASE_ADDR + 4;
+				spi_drv->client.CBUF_LEN_ADDR =  spi_drv->client.buffer_pointer + sizeof(u32) + sizeof(u32);
+				spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.CBUF_LEN_ADDR + sizeof(u32);
+				spi_drv->client.HBUF_BASE_ADDR =  spi_drv->client.HBUF_LEN_ADDR + sizeof(u32);
 				spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.buffer_pointer + 0x80;
-
-				spi_cnss_allocate_memory(spi_drv);
+				if (!spi_drv->context_read_before_reset) {
+					spi_cnss_allocate_memory(spi_drv);
+				}
 			} else if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
 				index += 4;
 				spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
@@ -1916,7 +1939,9 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 				spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.buffer_pointer + sizeof(u32);
 				spi_drv->client.HBUF_BASE_ADDR = spi_drv->client.HBUF_LEN_ADDR + sizeof(u32);
 				spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.HBUF_BASE_ADDR + spi_drv->client.HBUF_SIZE;
-				spi_cnss_allocate_memory(spi_drv);
+				if (!spi_drv->context_read_before_reset && proto_ver != spi_drv->protocol_version) {
+					spi_cnss_allocate_memory(spi_drv);
+				}
 			} else {
 				SPI_CNSS_ERR(spi_drv,"Invalid spi protocol version %d\n", spi_drv->protocol_version);
 				return -1;
@@ -1928,13 +1953,16 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 				__func__, spi_drv->client.HCINT_BASE_ADDR, spi_drv->client.CHINT_BASE_ADDR,spi_drv->client.HBUF_BASE_ADDR, spi_drv->client.CBUF_BASE_ADDR);
 
 #ifndef CONFIG_SPI_LOOPBACK_ENABLED
-			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError calling context info read again\n",__func__);
-			ret = spi_cnss_read_context_info(spi_drv, true);
-			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError calling context info read again returned\n",__func__);
-			if (atomic_read(&notify_proto_switch_pending)) {
-				atomic_set(&notify_proto_switch_pending, 0);
-				complete(&spi_drv->sync_wait);
-				//spi_cnss_notify_data_avail(switch_usr)
+			/* Skip recursive call if context_read_before_reset flag is true */
+			if (!spi_drv->context_read_before_reset) {
+				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError calling context info read again\n",__func__);
+				ret = spi_cnss_read_context_info(spi_drv, true);
+				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError calling context info read again returned\n",__func__);
+				if (atomic_read(&notify_proto_switch_pending)) {
+					atomic_set(&notify_proto_switch_pending, 0);
+					complete(&spi_drv->sync_wait);
+					//spi_cnss_notify_data_avail(switch_usr)
+				}
 			}
 #endif
 			spi_drv->client_init = true;
@@ -2436,6 +2464,7 @@ static int spi_cnss_open(struct inode *inode, struct file *filp)
 	}
 	if (!spi_drv->client_init) {
 		spi_drv->client_state = ASLEEP;
+		spi_drv->context_read_before_reset = false;
 		atomic_set(&spi_drv->check_resume_wait, FALSE);
 		/*
 		 * Reset per-session tunable parameters to their defaults on every
@@ -2780,7 +2809,14 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		spi_cnss_prepare_data_log(spi_drv, "spi write", (char *)data_buf,
 								user_req->data_len, 0, user_req->data_len);
 	} else if (user_req->cmd == SRESET) {
+#ifdef CONFIG_SLEEP
+		ret = pm_runtime_get_sync(spi_drv->dev);
+		if (ret < 0) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Err pm get sync = %d, continue NMI\n",__func__,ret);
+		}
+#endif
 		ret = spi_cnss_soft_reset(spi_drv);
+		if (ret >= 0) ret = len;
 		goto end;
 	} else if (user_req->cmd == PROTOCOL_SWITCH) {
 		unsigned long timeout = 0, xfer_timeout = 0;

@@ -311,6 +311,7 @@ struct spi_cnss_priv {
 	bool write_pending;
 	bool read_pending;
 	bool context_read_pending;
+	bool context_read_before_reset;
 	bool client_init;
 	u8 usr_cnt;
 	enum sleep_state client_state;
