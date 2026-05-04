@@ -1835,7 +1835,7 @@ static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq)
 				if (crf_retry > 0)
 					BTSPI_ERR(spi_drv,
 						"%s: stale IRQ retry: re-reading CRF_V2 (attempt %d/%d)\n",
-						__func__, crf_retry + 1, WRITE_RETRY + 1);
+						__func__, crf_retry + 1, (int)spi_drv->crf_retry_max + 1);
 
 				/*
 				 * Snapshot irq_seq BEFORE the SPI transfer so we
@@ -2144,7 +2144,7 @@ static bool btspi_resolve_suspend_state(struct btspi_priv *spi_drv)
 			BTSPI_INFO(spi_drv, "%s: waiting for btspi_resume to wakeup\n", __func__);
 			
 			/* Wait for btspi_resume to execute and clear the flag */
-			if (wait_for_completion_timeout(&spi_drv->resume_wait, msecs_to_jiffies(250)) > 0) {
+			if (wait_for_completion_timeout(&spi_drv->resume_wait, msecs_to_jiffies(500)) > 0) {
 				BTSPI_INFO(spi_drv, "%s: Resume completed successfully\n", __func__);
 				return true;
 			}
@@ -2179,7 +2179,7 @@ static int btspi_pm_runtime_get_sync_with_retry(struct btspi_priv *spi_drv)
 {
 	int ret;
 	int retry_count = 0;
-	unsigned long timeout = jiffies + msecs_to_jiffies(250); /* 250ms total timeout */
+	unsigned long timeout = jiffies + msecs_to_jiffies(500); /* 500ms total timeout */
 	
 	do {
 		ret = pm_runtime_get_sync(spi_drv->dev);
@@ -3735,6 +3735,19 @@ static int btspi_resume(struct device *dev)
 	}
 	if (spi_drv->usr_cnt == 0) {
 		pr_err("%s: no active clients\n",__func__);
+		/*
+		 * BUG FIX: Even with no active clients, clear check_resume_wait
+		 * if it was set by btspi_suspend().  Without this, the flag stays
+		 * TRUE across BT OFF → system resume → BT ON.
+		 */
+		smp_rmb();
+		if (atomic_read(&spi_drv->check_resume_wait)) {
+			if (atomic_cmpxchg(&spi_drv->check_resume_wait, TRUE, FALSE) == TRUE) {
+				smp_wmb();
+				complete(&spi_drv->resume_wait);
+				BTSPI_DBG(spi_drv, "%s Clearing the stale resume wait\n", __func__);
+			}
+		}
 		return 0;
 	}
 
