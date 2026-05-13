@@ -982,8 +982,20 @@ static int spi_cnss_read_v2_crf(struct spi_cnss_priv *spi_drv)
 					(clen_rx_buf[len_index + 2]) << 16 |
 					(clen_rx_buf[len_index + 1]) << 8 |
 					clen_rx_buf[len_index]);
-	if (clen > spi_drv->client.CBUF_SIZE || hlen > spi_drv->client.HBUF_SIZE) {
-		SPI_CNSS_ERR(spi_drv,"%s: SpiCnssError invalid clen/hlen\n",__func__);
+	/*
+	 * V2 protocol: clen and hlen are in WORDS (DATA_WORD_LEN bytes each).
+	 * CBUF_SIZE and HBUF_SIZE are always in BYTES (from context info).
+	 * Convert to bytes before comparing to prevent a buffer overflow in
+	 * __spi_cnss_read_msg() where xfer->len = FREAD_TX_SIZE + clen*DATA_WORD_LEN
+	 * and rx_payload is only CBUF_SIZE + FREAD_TX_SIZE bytes.
+	 */
+	if ((clen * DATA_WORD_LEN) > spi_drv->client.CBUF_SIZE ||
+	    (hlen * DATA_WORD_LEN) > spi_drv->client.HBUF_SIZE) {
+		SPI_CNSS_ERR(spi_drv,
+			"%s: SpiCnssError V2 clen/hlen too large: clen=%u words (%u bytes, max=%u), hlen=%u words (%u bytes, max=%u)\n",
+			__func__,
+			clen, clen * DATA_WORD_LEN, spi_drv->client.CBUF_SIZE,
+			hlen, hlen * DATA_WORD_LEN, spi_drv->client.HBUF_SIZE);
 		return -EINVAL;
 	}
 	spi_drv->client.CBUF_LEN = clen;
@@ -1161,6 +1173,7 @@ static int __spi_cnss_read_msg(struct spi_cnss_priv *spi_drv)
 			xfer->tx_buf = tx_buf;
 			xfer->rx_buf = rx_buf;
 			xfer->speed_hz = spi_drv->spi_max_freq;
+			/* V2: CBUF_LEN is in words. Multiply by DATA_WORD_LEN to get bytes. */
 			xfer->len = FREAD_TX_SIZE + (spi_drv->client.CBUF_LEN * DATA_WORD_LEN);
 		}
 		//ret = spi_cnss_single_transfer(spi_drv);
@@ -1212,6 +1225,7 @@ loop_back:
 						spi_drv->client.CBUF_LEN = 0;
 					}
 				} else {
+					/* V2: CBUF_LEN is in words — convert to bytes for data_len. */
 					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, (spi_drv->client.CBUF_LEN * DATA_WORD_LEN), crash_pkt);
 					spi_drv->client.CBUF_LEN = 0;
 				}
