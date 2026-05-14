@@ -273,6 +273,9 @@ struct spi_cnss_priv {
 	struct spi_transfer spi_xfer1;
 	struct spi_message spi_tx_msg1;
 	struct spi_transfer spi_tx_xfer1;
+	/* Dedicated message/transfer for NOP commands (never shared with other paths) */
+	struct spi_message spi_nop_msg;
+	struct spi_transfer spi_xfer_nop;
 	struct spi_cnss_chrdev chrdev;
 	struct spi_cnss_user user[MAX_DEV];
 	struct list_head tx_list;
@@ -330,5 +333,45 @@ struct spi_cnss_priv {
 	int protocol_version;
 	int ddr_dump_region_index;
 	enum uwb_soc_type soc;
+
+	/*
+	 * nop_cmd_len: length of the NOP command buffer.
+	 * Defaults to NOP_CMD_LEN (100 bytes) matching the buffer allocated
+	 * in spi_cnss_allocate_init_memory().
+	 */
+	u32 nop_cmd_len;
+	/* Maximum CRF_V2 re-read retries for stale/stuck IRQ; default = WRITE_RETRY */
+	u32 crf_retry_max;
+
+	/*
+	 * irq_seq: monotonically increasing counter, incremented in spi_cnss_irq()
+	 * for every confirmed new rising-edge IRQ (after the stale-IRQ GPIO filter).
+	 *
+	 * Used by spi_cnss_read_context_info() to distinguish a stale/stuck IRQ
+	 * from a brand-new IRQ that arrived while CRF was being read:
+	 *
+	 *   seq_before = irq_seq          <- snapshot before CRF SPI transfer
+	 *   <do CRF read>
+	 *   if (gpio still high) {
+	 *       if (irq_seq != seq_before) -> new IRQ arrived, not stale, stop
+	 *       else                       -> stale IRQ, wait and retry CRF read
+	 *   }
+	 */
+	atomic_t irq_seq;
+
+	/*
+	 * stale_irq_retry_success_cnt: cumulative count of times a stale/stuck
+	 * IRQ was successfully resolved by re-reading CRF_V2 on retry.
+	 * Incremented in spi_cnss_read_context_info() when retry succeeds.
+	 */
+	atomic_t stale_irq_retry_success_cnt;
+
+	/*
+	 * stale_irq_retry_fail_flag: set to 1 when all CRF_V2 stale-IRQ retries
+	 * are exhausted and the IRQ is still asserted.  Cleared to 0 in
+	 * spi_cnss_open() and spi_cnss_soft_reset().  Read by user space via
+	 * the STALE_IRQ_FLAG_READ command in spi_cnss_read().
+	 */
+	atomic_t stale_irq_retry_fail_flag;
 };
 #endif //__LINUX_SPI_CNSS_PROTO_H
