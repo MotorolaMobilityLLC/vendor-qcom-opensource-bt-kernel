@@ -2813,6 +2813,37 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		ret = len;
 		SPI_CNSS_ERR(spi_drv, "%s: protocol switch sync_wait completed, returning len = %d\n",__func__, ret);
 		goto end;
+	} else if (user_req->cmd == SET_NOP_LEN) {
+		/*
+		 * Runtime-tunable NOP buffer length.  Valid range: [1, 99].
+		 * Equivalent to BT's BTSPI_SET_NOP_LEN ioctl (0xBC03).
+		 * Value is passed in data_len field of spi_usr_request.
+		 */
+		u32 new_len = user_req->data_len;
+		if (new_len >= 1 && new_len <= 99) {
+			spi_drv->nop_cmd_len = new_len;
+			SPI_CNSS_DBG(spi_drv, "%s: nop_cmd_len set to %u\n",
+				     __func__, new_len);
+		} else {
+			SPI_CNSS_ERR(spi_drv,
+				"%s: invalid nop_cmd_len %u (must be 1-99)\n",
+				__func__, new_len);
+			return -EINVAL;
+		}
+		ret = len;
+		goto end;
+	} else if (user_req->cmd == SET_CRF_RETRY) {
+		/*
+		 * Runtime-tunable CRF_V2 stale-IRQ retry count.
+		 * Equivalent to BT's BTSPI_SET_CRF_RETRY ioctl (0xBC04).
+		 * Value is passed in data_len field of spi_usr_request.
+		 */
+		u32 new_retry = user_req->data_len;
+		spi_drv->crf_retry_max = new_retry;
+		SPI_CNSS_DBG(spi_drv, "%s: crf_retry_max set to %u\n",
+			     __func__, new_retry);
+		ret = len;
+		goto end;
 	} else {
 		SPI_CNSS_ERR(spi_drv,"%s: command not handled\n",__func__);
 		return -EINVAL;
@@ -2902,6 +2933,30 @@ static ssize_t spi_cnss_read(struct file *filp, char __user *buf, size_t count, 
 		ret = copy_to_user(cp.data_buf, &spi_drv->protocol_version, 1);
 		if (ret) {
 			SPI_CNSS_ERR(spi_drv,"%s: copy to user proto version failed\n",__func__);
+			return -EAGAIN;
+		}
+		return (sizeof(struct spi_client_request) - ret);
+	}
+
+	if (cp.cmd == STALE_IRQ_FLAG_READ) {
+		/*
+		 * Return the stale_irq_retry_fail_flag value (0 or 1) to user
+		 * space via the existing read() interface — no ioctl needed.
+		 * User space sets cmd=STALE_IRQ_FLAG_READ and data_buf to a
+		 * u32 pointer, then calls read().
+		 */
+		u32 fail_flag = (u32)atomic_read(&spi_drv->stale_irq_retry_fail_flag);
+		SPI_CNSS_DBG(spi_drv, "%s: Read stale_irq_retry_fail_flag=%u\n",
+			     __func__, fail_flag);
+		cp.data_len = sizeof(u32);
+		ret = copy_to_user(buf, &cp, sizeof(struct spi_client_request));
+		if (ret) {
+			SPI_CNSS_ERR(spi_drv, "%s: copy to user cp failed\n", __func__);
+			return -EAGAIN;
+		}
+		ret = copy_to_user(cp.data_buf, &fail_flag, sizeof(u32));
+		if (ret) {
+			SPI_CNSS_ERR(spi_drv, "%s: copy to user fail_flag failed\n", __func__);
 			return -EAGAIN;
 		}
 		return (sizeof(struct spi_client_request) - ret);
@@ -3030,6 +3085,22 @@ static int spi_cnss_release(struct inode *inode, struct file *filp)
 			}
 		}
 		disable_irq(spi_drv->irq);
+		/*
+		 * For SPI V1 only: clear CLEN so the controller does not
+		 * attempt to send data after the host has closed the device.
+		 * V2 does not use CLEN (it uses CRF instead), so skip it.
+		 * Equivalent to BT's btspi_clear_clen() guard in btspi_release().
+		 */
+		if (spi_drv->protocol_version != SPI_PROTOCOL_VERSION_V2) {
+			ret = spi_cnss_clear_clen(spi_drv);
+			if (ret < 0) {
+				SPI_CNSS_ERR(spi_drv,
+					"%s: spi xfer to clear clen failed\n",
+					__func__);
+				mutex_unlock(&spi_drv->state_lock);
+				return ret;
+			}
+		}
 		// Wait for 100 msec before sending reset cmd byte.
 		msleep(100);
 		spi_drv->client_state = RESET;
