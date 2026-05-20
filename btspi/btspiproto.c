@@ -2744,6 +2744,9 @@ static int btspi_open(struct inode *inode, struct file *filp)
 	}
 	usr = &spi_drv->user[rc];
 	usr->id = rc;
+	/* Reset release_done so btspi_shutdown() waits for this cycle's
+	 * btspi_release() to complete before calling btspi_remove(). */
+	reinit_completion(&usr->release_done);
 	usr->is_active = true;
 	init_waitqueue_head(&usr->readq);
 	init_waitqueue_head(&usr->readwq);
@@ -3178,6 +3181,9 @@ static int btspi_release(struct inode *inode, struct file *filp)
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 	spi_stub_driver_unreg_cb();
 #endif
+	/* Signal release_done after all cleanup so btspi_shutdown() can
+	 * safely call btspi_remove() without racing with this function. */
+	complete(&usr->release_done);
 	return ret;
 }
 
@@ -3454,8 +3460,12 @@ static void btspi_init_params(struct btspi_priv *spi_drv)
         /* Initialize stale-IRQ retry failure flag (0 = no failure yet) */
         atomic_set(&spi_drv->stale_irq_retry_fail_flag, 0);
 
-        for (i = 0; i < MAX_DEV; i++) {
+	for (i = 0; i < MAX_DEV; i++) {
 		spi_drv->user[i].is_active = false;
+		/* Init release_done as "done"; btspi_open() resets it to
+		 * "not done" so btspi_shutdown() waits only when needed. */
+		init_completion(&spi_drv->user[i].release_done);
+		complete(&spi_drv->user[i].release_done);
 	}
 }
 
@@ -3590,6 +3600,22 @@ static void btspi_remove(struct spi_device *spi)
 
 static void btspi_shutdown(struct spi_device *spi)
 {
+	struct btspi_priv *spi_drv = spi_get_drvdata(spi);
+	int i;
+
+	/* Wait for btspi_release() to finish before tearing down.
+	 * Prevents UAF (devm_kfree racing with active fops) and kthread WARNING. */
+	for (i = 0; i < MAX_DEV; i++) {
+		if (!wait_for_completion_timeout(&spi_drv->user[i].release_done,
+						 msecs_to_jiffies(3000))) {
+			/* Timeout: release still running; skip btspi_remove()
+			 * to avoid UAF. Resources leaked but system is halting. */
+			pr_err("%s: timeout waiting for user[%d] release_done, skipping btspi_remove to avoid UAF\n",
+			       __func__, i);
+			return;
+		}
+	}
+
 	btspi_remove(spi);
 	pr_err("%s PID =%d\n", __func__, current->pid);
 }
