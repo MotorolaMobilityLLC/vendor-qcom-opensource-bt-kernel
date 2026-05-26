@@ -1248,9 +1248,13 @@ static int __btspi_send_msg(struct btspi_priv *spi_drv, struct btspi_user **usr)
 	int ret = 0;
 	int len = 0;
 	struct btspi_packet *user_pkt,*user_pkt_temp;
+	bool empty;
 	//struct client_info client = spi_drv->client;
 
-	if (list_empty(&spi_drv->tx_list)) {
+	spin_lock(&spi_drv->tx_list_lock);
+	empty = list_empty(&spi_drv->tx_list);
+	spin_unlock(&spi_drv->tx_list_lock);
+	if (empty) {
 		BTSPI_ERR(spi_drv,"%s: no tx pending\n",__func__);
 		return -ENODATA;
 
@@ -1300,9 +1304,11 @@ static int __btspi_send_msg(struct btspi_priv *spi_drv, struct btspi_user **usr)
 	len = spi_drv->client.HBUF_LEN;
 	BTSPI_DBG(spi_drv,"%s: Read len again %d\n",__func__, len);
 	if ((len == 0 && !spi_drv->write_pending) || (len != 0 && spi_drv->do_ssr)) {
+		bool found = false;
 		list_for_each_entry_safe(user_pkt, user_pkt_temp, &spi_drv->tx_list, list) {
 			BTSPI_DBG(spi_drv,"%s user id = %d\n",__func__, user_pkt->id);
 			//mutex_lock(&spi_drv->xfer_lock);
+			found = true;
 			spi_drv->write_pending = true;
 			user_id = user_pkt->id;
 			ret = btspi_prepare_xfer(spi_drv, user_pkt, USER_WRITE);
@@ -1311,12 +1317,18 @@ static int __btspi_send_msg(struct btspi_priv *spi_drv, struct btspi_user **usr)
 			//mutex_unlock(&spi_drv->xfer_lock);
 		}
 		spi_drv->do_ssr = false;
+		if (!found) {
+			BTSPI_ERR(spi_drv,"%s: tx_list empty at iteration, writer gone\n",__func__);
+			ret = -ENODATA;
+		}
 	} else {
+		bool found = false;
 		BTSPI_ERR(spi_drv,"%s: host buffer not available or write pending, wait for oob\n",__func__);
 		list_for_each_entry_safe(user_pkt, user_pkt_temp, &spi_drv->tx_list, list) {
+			found = true;
 			*usr = &spi_drv->user[user_pkt->id];
 		}
-		ret = -EBUSY;
+		ret = found ? -EBUSY : -ENODATA;
 	}
 	mutex_unlock(&spi_drv->irq_lock);
 	return ret;
@@ -1343,7 +1355,12 @@ static void btspi_send_msg(struct kthread_work *work)
 		BTSPI_ERR(spi_drv, "%s:BtSpiError failed \n",__func__);
 		atomic_set(&spi_drv->write_err_code, ret);
 	}
-	complete(&usr->sync_wait);
+	if (usr) {
+		complete(&usr->sync_wait);
+	} else {
+		BTSPI_ERR(spi_drv, "%s: stale work, writer already gone\n",
+			  __func__);
+	}
 	BTSPI_DBG(spi_drv, "%s: Exit\n",__func__);
 }
 
@@ -2967,7 +2984,9 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 #endif
 
 	mutex_lock(&spi_drv->queue_lock);
+	spin_lock(&spi_drv->tx_list_lock);
 	list_add_tail(&user_pkt.list, &spi_drv->tx_list);
+	spin_unlock(&spi_drv->tx_list_lock);
 	ret = btspi_transfer(spi_drv, &spi_drv->user[rc], len);
 	err_code = atomic_read(&spi_drv->write_err_code);
 	if ((ret != -ETIMEDOUT) && (err_code < 0)) {
@@ -2977,7 +2996,9 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 	if (data_buf) {
 		btspi_kfree(spi_drv, (void **)&data_buf);
 	}
+	spin_lock(&spi_drv->tx_list_lock);
 	list_del(&user_pkt.list);
+	spin_unlock(&spi_drv->tx_list_lock);
 	mutex_unlock(&spi_drv->queue_lock);
 end:
 #ifdef CONFIG_SLEEP
@@ -3490,6 +3511,7 @@ static void btspi_init_params(struct btspi_priv *spi_drv)
 
 	init_waitqueue_head(&spi_drv->readq);
 	INIT_LIST_HEAD(&spi_drv->tx_list);
+	spin_lock_init(&spi_drv->tx_list_lock);
 	INIT_LIST_HEAD(&spi_drv->rx_list);
 
 	init_waitqueue_head(&spi_drv->sync_wait);

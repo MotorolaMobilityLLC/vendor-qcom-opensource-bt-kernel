@@ -14,6 +14,7 @@
 #include <linux/kfifo.h>
 #include <linux/timer.h>
 #include <linux/ipc_logging.h>
+#include <linux/spinlock.h>
 #include "btspi.h"
 
 #define MAX_DEV 2
@@ -332,6 +333,7 @@ struct btspi_priv {
 	struct btspi_chrdev chrdev;
 	struct btspi_user user[MAX_DEV];
 	struct list_head tx_list;
+	spinlock_t tx_list_lock;
 	struct list_head rx_list;
 	struct kthread_worker *kwriter;
 	struct kthread_work send_msg;
