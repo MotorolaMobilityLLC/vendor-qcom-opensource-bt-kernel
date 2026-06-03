@@ -2855,17 +2855,9 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		 * Equivalent to BT's BTSPI_SET_NOP_LEN ioctl (0xBC03).
 		 * Value is passed in data_len field of spi_usr_request.
 		 */
-		u32 new_len = user_req->data_len;
-		if (new_len >= 1 && new_len <= 99) {
-			spi_drv->nop_cmd_len = new_len;
-			SPI_CNSS_DBG(spi_drv, "%s: nop_cmd_len set to %u\n",
-				     __func__, new_len);
-		} else {
-			SPI_CNSS_ERR(spi_drv,
-				"%s: invalid nop_cmd_len %u (must be 1-99)\n",
-				__func__, new_len);
-			return -EINVAL;
-		}
+		spi_drv->nop_cmd_len = user_req->data_len;
+		SPI_CNSS_DBG(spi_drv, "%s: nop_cmd_len set to %u\n",
+			__func__, user_req->data_len);
 		ret = len;
 		goto end;
 	} else if (user_req->cmd == SET_CRF_RETRY) {
@@ -2874,10 +2866,21 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		 * Equivalent to BT's BTSPI_SET_CRF_RETRY ioctl (0xBC04).
 		 * Value is passed in data_len field of spi_usr_request.
 		 */
-		u32 new_retry = user_req->data_len;
-		spi_drv->crf_retry_max = new_retry;
+		spi_drv->crf_retry_max = user_req->data_len;
 		SPI_CNSS_DBG(spi_drv, "%s: crf_retry_max set to %u\n",
-			     __func__, new_retry);
+			     __func__, user_req->data_len);
+		ret = len;
+		goto end;
+	} else if (user_req->cmd == SET_MAX_FREQ) {
+		/*
+		 * Runtime-tunable SPI clock frequency.
+		 * Equivalent to BT's BTSPI_SET_MAX_FREQ ioctl (0xBC05).
+		 * Value is passed in data_len field of spi_usr_request, in Hz.
+		 * A value of 0 means keep the current driver default.
+		 */
+		spi_drv->spi_max_freq = (u32)user_req->data_len * 1000000;
+		SPI_CNSS_DBG(spi_drv, "%s: spi_max_freq set to %u Hz\n",
+			__func__, spi_drv->spi_max_freq);
 		ret = len;
 		goto end;
 	} else {

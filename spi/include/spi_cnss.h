@@ -75,6 +75,14 @@ enum cmd_type {
 	 * Equivalent to BT's BTSPI_SET_CRF_RETRY ioctl (0xBC04).
 	 */
 	SET_CRF_RETRY = 11,
+	/*
+	 * SET_MAX_FREQ: set spi_max_freq in the kernel driver at runtime.
+	 * User space sets cmd=SET_MAX_FREQ and data_len=<frequency_hz> in
+	 * spi_usr_request and calls write().  A value of 0 means use the
+	 * driver default.
+	 * Equivalent to BT's BTSPI_SET_MAX_FREQ ioctl (0xBC05).
+	 */
+	SET_MAX_FREQ = 12,
 };
 
 /*
