@@ -982,8 +982,20 @@ static int spi_cnss_read_v2_crf(struct spi_cnss_priv *spi_drv)
 					(clen_rx_buf[len_index + 2]) << 16 |
 					(clen_rx_buf[len_index + 1]) << 8 |
 					clen_rx_buf[len_index]);
-	if (clen > spi_drv->client.CBUF_SIZE || hlen > spi_drv->client.HBUF_SIZE) {
-		SPI_CNSS_ERR(spi_drv,"%s: SpiCnssError invalid clen/hlen\n",__func__);
+	/*
+	 * V2 protocol: clen and hlen are in WORDS (DATA_WORD_LEN bytes each).
+	 * CBUF_SIZE and HBUF_SIZE are always in BYTES (from context info).
+	 * Convert to bytes before comparing to prevent a buffer overflow in
+	 * __spi_cnss_read_msg() where xfer->len = FREAD_TX_SIZE + clen*DATA_WORD_LEN
+	 * and rx_payload is only CBUF_SIZE + FREAD_TX_SIZE bytes.
+	 */
+	if ((clen * DATA_WORD_LEN) > spi_drv->client.CBUF_SIZE ||
+	    (hlen * DATA_WORD_LEN) > spi_drv->client.HBUF_SIZE) {
+		SPI_CNSS_ERR(spi_drv,
+			"%s: SpiCnssError V2 clen/hlen too large: clen=%u words (%u bytes, max=%u), hlen=%u words (%u bytes, max=%u)\n",
+			__func__,
+			clen, clen * DATA_WORD_LEN, spi_drv->client.CBUF_SIZE,
+			hlen, hlen * DATA_WORD_LEN, spi_drv->client.HBUF_SIZE);
 		return -EINVAL;
 	}
 	spi_drv->client.CBUF_LEN = clen;
@@ -1161,6 +1173,7 @@ static int __spi_cnss_read_msg(struct spi_cnss_priv *spi_drv)
 			xfer->tx_buf = tx_buf;
 			xfer->rx_buf = rx_buf;
 			xfer->speed_hz = spi_drv->spi_max_freq;
+			/* V2: CBUF_LEN is in words. Multiply by DATA_WORD_LEN to get bytes. */
 			xfer->len = FREAD_TX_SIZE + (spi_drv->client.CBUF_LEN * DATA_WORD_LEN);
 		}
 		//ret = spi_cnss_single_transfer(spi_drv);
@@ -1212,6 +1225,7 @@ loop_back:
 						spi_drv->client.CBUF_LEN = 0;
 					}
 				} else {
+					/* V2: CBUF_LEN is in words — convert to bytes for data_len. */
 					spi_cnss_parse_and_enqueue(spi_drv, rx_buf, (spi_drv->client.CBUF_LEN * DATA_WORD_LEN), crash_pkt);
 					spi_drv->client.CBUF_LEN = 0;
 				}
@@ -1707,16 +1721,16 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 			index +=4;
 			spi_drv->client.CBUF_SIZE = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
 			SPI_CNSS_ERR(spi_drv, "%s: spi_protocol_version = %d\n",__func__, spi_drv->protocol_version);
-			if (spi_drv->protocol_version == 0x02) {
+			if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V2) {
 				spi_drv->client.HCINT_BASE_ADDR = spi_drv->client.buffer_pointer;
 				spi_drv->client.CHINT_BASE_ADDR = spi_drv->client.HCINT_BASE_ADDR + 4;
 				spi_drv->client.CBUF_LEN_ADDR =  spi_drv->client.CHINT_BASE_ADDR + 4;
 				spi_drv->client.HBUF_LEN_ADDR = spi_drv->client.CBUF_LEN_ADDR + 4;
 				spi_drv->client.HBUF_BASE_ADDR =  spi_drv->client.HBUF_LEN_ADDR + 4;
 				spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.buffer_pointer + 0x80;
-				//spi_cnss_reallocate_memory(spi_drv);
+
 				spi_cnss_allocate_memory(spi_drv);
-			} else {
+			} else if (spi_drv->protocol_version == SPI_PROTOCOL_VERSION_V1) {
 				index += 4;
 				spi_drv->client.HCINT_BASE_ADDR = (rxbuf[index+3] << 24 | rxbuf[index+2] << 16 | rxbuf[index+1] << 8 | rxbuf[index]);
 				index += 4;
@@ -1727,6 +1741,9 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 				spi_drv->client.HBUF_BASE_ADDR = spi_drv->client.HBUF_LEN_ADDR + sizeof(u32);
 				spi_drv->client.CBUF_BASE_ADDR = spi_drv->client.HBUF_BASE_ADDR + spi_drv->client.HBUF_SIZE;
 				spi_cnss_allocate_memory(spi_drv);
+			} else {
+				SPI_CNSS_ERR(spi_drv,"Invalid spi protocol version %d\n", spi_drv->protocol_version);
+				return -1;
 			}
 			SPI_CNSS_DBG(spi_drv,"%s: HBUF_SIZE = %x, CBUF_SIZE = %x\n", __func__, spi_drv->client.HBUF_SIZE, spi_drv->client.CBUF_SIZE);
 			SPI_CNSS_DBG(spi_drv,"%s: buffer_pointer = %x, CBUF_LEN_ADDR = %x, HBUF_LEN_ADDR = %x\n",
@@ -2089,6 +2106,13 @@ static int spi_cnss_controller_init(struct spi_cnss_priv *spi_drv)
 	spi_stub_driver_reg_cb(notification_to_schedule_wq);
 #else
 	enable_irq(spi_drv->irq);
+
+	if (gpio_get_value(spi_drv->gpio)) {
+		SPI_CNSS_ERR(spi_drv, "%s: irq gpio is high which should not suppose to be high",
+			__func__);
+		pr_err("%s: irq gpio is high which should not suppose to be high\n",__func__);
+	}
+
 	ret = spi_cnss_wakeup_client(spi_drv, NUM_OF_TRIALS_DURING_OPEN);
 
 	if (ret < 0 && gpio_get_value(spi_drv->gpio)) {
@@ -2510,7 +2534,8 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 	}
 	if (user_req->proto_ind != HCI_PACKET_TYPE_CRASH_EVT) {
 		length_check = is_peri_cmd(user_req->proto_ind)?2:1;//2 bytes  for peri and 1 for uci
-		if (user_req->data_len > (spi_drv->client.HBUF_SIZE - length_check)) {
+		if (spi_drv->client.HBUF_SIZE < length_check ||
+			user_req->data_len > (spi_drv->client.HBUF_SIZE - length_check)) {
 			//2 bytes for proto byte and host id
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError invalid payload length: %d\n",__func__, user_req->data_len);
 			return -EINVAL;
