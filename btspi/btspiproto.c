@@ -1201,16 +1201,17 @@ loop_back:
 }
 
 /**
- * btspi_read_msg: kthread work function reader thread
- * @work: pointer to kthread work struct contained in btspi driver struct
+ * btspi_handle_read: workqueue handler for FIFO-full recovery reads
+ * @work: pointer to work_struct embedded in btspi_priv
  */
-static void btspi_read_msg(struct kthread_work *work)
+static void btspi_handle_read(struct work_struct *work)
 {
 	struct btspi_priv *spi_drv = container_of(work, struct btspi_priv, read_msg);
 	int ret = 0;
-	BTSPI_DBG(spi_drv, "%s: Enter\n",__func__);
+
+	BTSPI_DBG(spi_drv, "%s: Enter\n", __func__);
 	if (!spi_drv->usr_cnt) {
-		BTSPI_ERR(spi_drv,"%s: no user, clear CLEN\n",__func__);
+		BTSPI_ERR(spi_drv, "%s: no user, clear CLEN\n", __func__);
 		if (spi_drv->client.CBUF_LEN > 0) {
 			btspi_clear_clen(spi_drv);
 			return;
@@ -1220,20 +1221,20 @@ static void btspi_read_msg(struct kthread_work *work)
 	if (spi_drv->client.CBUF_LEN > 0) {
 		spi_drv->read_pending = true;
 		ret = __btspi_read_msg(spi_drv);
-		BTSPI_INFO(spi_drv, "%s:read complete\n",__func__);
-		if (ret < 0) {
-			BTSPI_ERR(spi_drv, "%s:BtSpiError failed\n",__func__);
-		}
+		BTSPI_INFO(spi_drv, "%s: read complete\n", __func__);
+		if (ret < 0)
+			BTSPI_ERR(spi_drv, "%s:BtSpiError failed\n", __func__);
 	} else {
-		BTSPI_DBG(spi_drv, "%s:BtSpiError CBUF LEN is cleared, ignore read request\n",__func__);
+		BTSPI_DBG(spi_drv, "%s: CBUF LEN cleared, ignore\n", __func__);
 	}
 	mutex_unlock(&spi_drv->read_lock);
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 	if (spi_drv->sleep_enabled) {
-		mod_timer(&spi_drv->client_sleep_timer, jiffies + msecs_to_jiffies(CLIENT_WAKE_TIME_OUT));
+		mod_timer(&spi_drv->client_sleep_timer,
+			jiffies + msecs_to_jiffies(CLIENT_WAKE_TIME_OUT));
 	}
 #endif
-	BTSPI_DBG(spi_drv, "%s: Exit\n",__func__);
+	BTSPI_DBG(spi_drv, "%s: Exit\n", __func__);
 }
 
 /**
@@ -2346,7 +2347,7 @@ process_critical:
 
 #ifdef CONFIG_SPI_LOOPBACK_ENABLED
 	spi_drv->client.CBUF_LEN = 275;
-	kthread_queue_work(spi_drv->kreader, &spi_drv->read_msg);
+	queue_work(spi_drv->kreader, &spi_drv->read_msg);
 #ifdef CONFIG_SLEEP
 	pm_runtime_mark_last_busy(spi_drv->dev);
 	pm_runtime_put_autosuspend(spi_drv->dev);
@@ -2656,6 +2657,72 @@ static int btspi_controller_init(struct btspi_priv *spi_drv)
 	return ret;
 }
 
+/**
+ * btspi_create_workers: create kthread workers for a BT session
+ * @spi_drv: pointer to main btspi struct
+ * return: zero on success, non-zero otherwise
+ */
+static int btspi_create_workers(struct btspi_priv *spi_drv)
+{
+	struct sched_param param = { .sched_priority = 80 };
+	int ret;
+
+	spi_drv->kwriter = kthread_create_worker(0, "kthread_btspi_writer");
+	if (IS_ERR(spi_drv->kwriter)) {
+		BTSPI_ERR(spi_drv, "%s failed to create writer worker thread", __func__);
+		ret = PTR_ERR(spi_drv->kwriter);
+		spi_drv->kwriter = NULL;
+		return ret;
+	}
+	sched_setscheduler(spi_drv->kwriter->task, SCHED_FIFO, &param);
+
+	spi_drv->kreader = alloc_workqueue("spi_reader_wq",
+					   WQ_UNBOUND | WQ_HIGHPRI, 0);
+	if (!spi_drv->kreader) {
+		BTSPI_ERR(spi_drv, "%s failed to alloc reader workqueue", __func__);
+		kthread_destroy_worker(spi_drv->kwriter);
+		spi_drv->kwriter = NULL;
+		return -ENOMEM;
+	}
+
+	param.sched_priority = 81;
+	spi_drv->bh_worker = kthread_create_worker(0, "kthread_btspi_bh");
+	if (IS_ERR(spi_drv->bh_worker)) {
+		BTSPI_ERR(spi_drv, "%s failed to create bh worker thread", __func__);
+		ret = PTR_ERR(spi_drv->bh_worker);
+		spi_drv->bh_worker = NULL;
+		destroy_workqueue(spi_drv->kreader);
+		spi_drv->kreader = NULL;
+		kthread_destroy_worker(spi_drv->kwriter);
+		spi_drv->kwriter = NULL;
+		return ret;
+	}
+	sched_setscheduler(spi_drv->bh_worker->task, SCHED_FIFO, &param);
+
+	return 0;
+}
+
+/**
+ * btspi_destroy_workers: destroy kthread workers at end of BT session
+ * @spi_drv: pointer to main btspi struct
+ */
+static void btspi_destroy_workers(struct btspi_priv *spi_drv)
+{
+	if (spi_drv->bh_worker) {
+		kthread_destroy_worker(spi_drv->bh_worker);
+		spi_drv->bh_worker = NULL;
+	}
+	if (spi_drv->kreader) {
+		flush_workqueue(spi_drv->kreader);
+		destroy_workqueue(spi_drv->kreader);
+		spi_drv->kreader = NULL;
+	}
+	if (spi_drv->kwriter) {
+		kthread_destroy_worker(spi_drv->kwriter);
+		spi_drv->kwriter = NULL;
+	}
+}
+
 static int btspi_open(struct inode *inode, struct file *filp)
 {
 	struct btspi_priv *spi_drv;
@@ -2731,6 +2798,12 @@ static int btspi_open(struct inode *inode, struct file *filp)
         BTSPI_DBG(spi_drv, "%s: nop_cmd_len=%u crf_retry_max=%u irq_seq reset stale_fail_flag cleared\n",
                   __func__, spi_drv->nop_cmd_len, spi_drv->crf_retry_max);
         if (!spi_drv->client_init) {
+		ret = btspi_create_workers(spi_drv);
+		if (ret < 0) {
+			BTSPI_ERR(spi_drv, "%s failed to create worker threads\n", __func__);
+			goto end;
+		}
+
 		spi_drv->client_state = ASLEEP;
 		if ((ret = btspi_controller_init(spi_drv)) < 0 ||
 			(ret = btspi_validate_memory(spi_drv)) < 0) {
@@ -2739,6 +2812,7 @@ static int btspi_open(struct inode *inode, struct file *filp)
 			disable_irq(spi_drv->irq);
 			spi_drv->client_init = false;
 			btspi_free_allocated_memory(spi_drv);
+			btspi_destroy_workers(spi_drv);
 			goto end;
 		}
 	}
@@ -3019,7 +3093,7 @@ static ssize_t btspi_read(struct file *filp, char __user *buf, size_t count, lof
 #endif
 			BTSPI_DBG(spi_drv, "%s: read pending\n",__func__);
 			usr->read_pending = false;
-			kthread_queue_work(spi_drv->kreader, &spi_drv->read_msg);
+			queue_work(spi_drv->kreader, &spi_drv->read_msg);
 #ifdef CONFIG_SLEEP
 			pm_runtime_mark_last_busy(spi_drv->dev);
 			pm_runtime_put_autosuspend(spi_drv->dev);
@@ -3123,8 +3197,10 @@ static int btspi_release(struct inode *inode, struct file *filp)
 		disable_irq(spi_drv->irq);
 		spi_drv->client_init = false;
 		kthread_flush_worker(spi_drv->bh_worker);
-		kthread_flush_worker(spi_drv->kreader);
 		kthread_flush_worker(spi_drv->kwriter);
+		if (spi_drv->kreader)
+			flush_workqueue(spi_drv->kreader);
+		btspi_destroy_workers(spi_drv);
 #ifdef CONFIG_SLEEP
 		if (spi_drv->spi_protocol_ver != SPI_PROTOCOL_V2) {
 			ret = btspi_clear_clen(spi_drv);
@@ -3400,7 +3476,7 @@ static void btspi_init_params(struct btspi_priv *spi_drv)
 	spi_drv->client_state = ASLEEP;
 
 	kthread_init_work(&spi_drv->send_msg, btspi_send_msg);
-	kthread_init_work(&spi_drv->read_msg, btspi_read_msg);
+	INIT_WORK(&spi_drv->read_msg, btspi_handle_read);
 
 	mutex_init(&spi_drv->queue_lock);
 	mutex_init(&spi_drv->xfer_lock);
@@ -3473,7 +3549,6 @@ static int btspi_probe(struct spi_device *spi)
 {
 	struct btspi_priv *spi_drv;
 	int ret = 0;
-	struct sched_param param = { .sched_priority = 80 };
 	struct device_node *node;
 	struct device *dev = &spi->dev;
 
@@ -3505,39 +3580,13 @@ static int btspi_probe(struct spi_device *spi)
 		goto probe_err;
 	}
 
-	spi_drv->kwriter = kthread_create_worker(0, "kthread_btspi_writer");
-	if (IS_ERR(spi_drv->kwriter)) {
-		BTSPI_ERR(spi_drv, "%s failed to create writer worker thread",__func__);
-		ret = PTR_ERR(spi_drv->kwriter);
-		goto probe_err;
-	}
-	sched_setscheduler(spi_drv->kwriter->task, SCHED_FIFO, &param);
-
-	param.sched_priority = 82;
-	spi_drv->kreader = kthread_create_worker(0, "kthread_btspi_reader");
-	if (IS_ERR(spi_drv->kreader)) {
-		BTSPI_ERR(spi_drv, "%s failed to create reader worker thread",__func__);
-		ret = PTR_ERR(spi_drv->kreader);
-		goto kreader_err;
-	}
-	sched_setscheduler(spi_drv->kreader->task, SCHED_FIFO, &param);
-
-	param.sched_priority = 81;
-	spi_drv->bh_worker = kthread_create_worker(0, "kthread_btspi_bh");
-	if (IS_ERR(spi_drv->bh_worker)) {
-		BTSPI_ERR(spi_drv, "%s failed to create bh worker thread", __func__);
-		ret = PTR_ERR(spi_drv->bh_worker);
-		goto kreader_err;
-	}
-	sched_setscheduler(spi_drv->bh_worker->task, SCHED_FIFO, &param);
-
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 	spi_drv->sleep_wq = alloc_workqueue("spi_sleep_wq",WQ_UNBOUND|WQ_HIGHPRI, 0);
 	if (!spi_drv->sleep_wq) {
 			BTSPI_ERR(spi_drv, "%s:BtSpiError falied to alloc spi sleep workqueue", __func__);
 			destroy_workqueue(spi_drv->sleep_wq);
 			ret = -ENOMEM;
-			goto kreader_err;
+			goto probe_err;
 	}
 
 	INIT_WORK(&spi_drv->sleep_work, btspi_handle_sleep);
@@ -3563,8 +3612,6 @@ static int btspi_probe(struct spi_device *spi)
 	}
 	return ret;
 
-kreader_err:
-	kthread_destroy_worker(spi_drv->kwriter);
 probe_err:
 	kfree(spi_drv);
 	return ret;
@@ -3581,12 +3628,10 @@ static void btspi_remove(struct spi_device *spi)
 #ifdef CONFIG_SLEEP
 	pm_runtime_disable(spi_drv->dev);
 #endif
-	kthread_destroy_worker(spi_drv->bh_worker);
+	btspi_destroy_workers(spi_drv);
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 	destroy_workqueue(spi_drv->sleep_wq);
 #endif
-	kthread_destroy_worker(spi_drv->kwriter);
-	kthread_destroy_worker(spi_drv->kreader);
 	for (i = 0; i < MAX_DEV; i++) {
 		device_destroy(spi_drv->chrdev.btspi_class, MKDEV(btspi_cdev_major, i));
 		cdev_del(&spi_drv->chrdev.c_dev[i]);

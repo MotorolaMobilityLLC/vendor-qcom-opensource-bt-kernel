@@ -21,7 +21,7 @@
 #define DEVICE_NAME_MAX_LEN 64
 #define DATA_WORD_LEN 4
 #define XFER_TIMEOUT 5000
-#define MAX_CLIENT_PKTS 32
+#define MAX_CLIENT_PKTS 128
 #define SPI_IRQ_TIMEOUT 2000
 #define XFER_PROT_VER_CHANGE 2000
 #define NOP_XFER_TIMEOUT 150
@@ -335,8 +335,8 @@ struct btspi_priv {
 	struct list_head rx_list;
 	struct kthread_worker *kwriter;
 	struct kthread_work send_msg;
-	struct kthread_worker *kreader;
-	struct kthread_work read_msg;
+	struct workqueue_struct *kreader; /* dedicated workqueue for FIFO-full recovery reads */
+	struct work_struct read_msg;
 	struct device *dev;
 	u32 spi_max_freq;
 	int irq;
