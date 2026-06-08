@@ -780,7 +780,13 @@ static int spi_cnss_clear_clen(struct spi_cnss_priv *spi_drv)
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 static void spi_cnss_process_aggressive_sleep(struct spi_cnss_priv *spi_drv)
 {
-	//SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
+	/* Skip aggressive sleep if system is in suspend/resume transition */
+	if (atomic_read(&spi_drv->check_resume_wait)) {
+		SPI_CNSS_DBG(spi_drv,
+			"%s: skip - system in suspend/resume transition\n", __func__);
+		return;
+	}
+
 	if (!timer_pending(&spi_drv->client_sleep_timer)) {
 		if (!spi_drv->context_read_pending && spi_drv->client.CBUF_LEN == 0 &&
 			!gpio_get_value(spi_drv->gpio) && spi_drv->client_state == AWAKE && !spi_drv->write_pending) {
@@ -1276,6 +1282,13 @@ static void spi_cnss_read_msg(struct kthread_work *work)
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 	if (spi_drv->sleep_enabled) {
 		usleep_range(2000, 2100);
+		/* After waking from usleep, check if system went through suspend */
+		if (atomic_cmpxchg(&spi_drv->check_resume_wait, TRUE, FALSE) == TRUE) {
+			SPI_CNSS_ERR(spi_drv,
+				"%s: system was suspended, wait for resume\n", __func__);
+			wait_for_completion_timeout(&spi_drv->resume_wait,
+				msecs_to_jiffies(CLIENT_WAKE_TIME_OUT));
+		}
 		spi_cnss_process_aggressive_sleep(spi_drv);
 	}
 #endif
@@ -1794,6 +1807,12 @@ static void spi_cnss_handle_sleep(struct work_struct *work)
 
 	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
 	mutex_lock(&spi_drv->state_lock);
+	/* Skip sleep cmd if system is in suspend/resume transition */
+	if (atomic_read(&spi_drv->check_resume_wait)) {
+		SPI_CNSS_DBG(spi_drv,
+			"%s: skip - system in suspend/resume transition\n", __func__);
+		goto unlock;
+	}
 	if (spi_drv->context_read_pending || spi_drv->read_pending || gpio_get_value(spi_drv->gpio) ||
 		spi_drv->client_state == ASLEEP || spi_drv->write_pending ||
 		timer_pending(&spi_drv->client_sleep_timer) || spi_drv->client_state == RESET) {
@@ -1888,8 +1907,14 @@ static void spi_cnss_handle_work(struct work_struct *work)
 #ifdef CONFIG_AGGRESSIVE_SLEEP
 	if (none_scheduled && spi_drv->sleep_enabled) {
 		usleep_range(2000, 2200);
-		SPI_CNSS_DBG(spi_drv, "%s:None scheduled, send sleep\n",__func__);
-		spi_cnss_process_aggressive_sleep(spi_drv);
+		/* Check suspend state before aggressive sleep */
+		if (atomic_read(&spi_drv->check_resume_wait)) {
+			SPI_CNSS_DBG(spi_drv,
+				"%s: skip aggressive sleep - system in suspend\n", __func__);
+		} else {
+			SPI_CNSS_DBG(spi_drv, "%s:None scheduled, send sleep\n",__func__);
+			spi_cnss_process_aggressive_sleep(spi_drv);
+		}
 	}
 #endif
 }
