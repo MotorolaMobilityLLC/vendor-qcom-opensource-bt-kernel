@@ -193,7 +193,6 @@ if (spi_ptr) { \
 	BTSPI_LOG_ERR_MSG(true, spi_ptr->dev, x); \
 	if (spi_ptr->dev) \
 		btspi_trace_log(spi_ptr->dev, x); \
-	pr_info(x); \
 } \
 } while (0)
 
@@ -203,6 +202,43 @@ enum sleep_state {
 	CLIENT_WAKEUP,
 	AWAKE,
 	RESET,
+};
+
+/*
+ * PM state machine: tracks driver power state across runtime-PM and system-PM.
+ *
+ * State transitions:
+ *
+ *   probe / init
+ *       └──────────────────────────────► RUNTIME_SUSPENDED
+ *
+ *   ACTIVE ──[runtime_suspend]──► RUNTIME_SUSPENDING
+ *                                       ├── success ──► RUNTIME_SUSPENDED
+ *                                       └── failure ──► ACTIVE
+ *
+ *   RUNTIME_SUSPENDED ──[runtime_resume]──► RUNTIME_RESUMING ──► ACTIVE
+ *
+ *   ACTIVE ──[system_suspend]───► SYSTEM_SUSPENDING
+ *                                       ├── success ──► SYSTEM_SUSPENDED
+ *                                       └── failure ──► ACTIVE
+ *
+ *   SYSTEM_SUSPENDED ──[system_resume]──► SYSTEM_RESUMING
+ *                                               ├── success ──► SYSTEM_RESUMED
+ *                                               └── failure ──► SYSTEM_SUSPENDED
+ *
+ *   SYSTEM_RESUMED ──[runtime_resume]──► RUNTIME_RESUMING
+ *                                               ├── success ──► ACTIVE
+ *                                               └── failure ──► SYSTEM_RESUMED
+ */
+enum btspi_pm_state {
+	BTSPI_PM_ACTIVE = 0,          /* normal operation                    */
+	BTSPI_PM_RUNTIME_SUSPENDING,  /* runtime_suspend callback entered    */
+	BTSPI_PM_RUNTIME_SUSPENDED,   /* runtime_suspend completed OK        */
+	BTSPI_PM_RUNTIME_RESUMING,    /* runtime_resume callback entered     */
+	BTSPI_PM_SYSTEM_SUSPENDING,   /* system suspend callback entered     */
+	BTSPI_PM_SYSTEM_SUSPENDED,    /* system suspend completed OK         */
+	BTSPI_PM_SYSTEM_RESUMING,     /* system resume callback entered      */
+	BTSPI_PM_SYSTEM_RESUMED,      /* system resume completed, runtime resume pending */
 };
 
 struct memory_manager {
@@ -436,5 +472,36 @@ struct btspi_priv {
 	 */
 	atomic_t stale_irq_retry_fail_flag;
 
+	/* Unified PM state; updated via btspi_set_pm_state() under pm_state_lock */
+	atomic_t     pm_state;
+	/* Spinlock (irqsave) protecting pm_state transitions */
+	spinlock_t   pm_state_lock;
+	/* Time (ms) spent waiting for BTSPI_PM_ACTIVE before controller init; 0 = no wait needed */
+	u32          pm_active_wait_ms;
+	/* Time (ms) spent waiting for BTSPI_PM_ACTIVE before send_msg; 0 = no wait needed */
+	u32          send_msg_pm_wait_ms;
+
 };
+
+/* Returns true if driver is in any non-ACTIVE PM state */
+static inline bool btspi_is_pm_suspended(struct btspi_priv *spi_drv)
+{
+	return atomic_read(&spi_drv->pm_state) != BTSPI_PM_ACTIVE;
+}
+
+/* Returns human-readable name for a btspi_pm_state value */
+static inline const char *btspi_pm_state_str(int state)
+{
+	switch (state) {
+	case BTSPI_PM_ACTIVE:               return "ACTIVE";
+	case BTSPI_PM_RUNTIME_SUSPENDING:   return "RUNTIME_SUSPENDING";
+	case BTSPI_PM_RUNTIME_SUSPENDED:    return "RUNTIME_SUSPENDED";
+	case BTSPI_PM_RUNTIME_RESUMING:     return "RUNTIME_RESUMING";
+	case BTSPI_PM_SYSTEM_SUSPENDING:    return "SYSTEM_SUSPENDING";
+	case BTSPI_PM_SYSTEM_SUSPENDED:     return "SYSTEM_SUSPENDED";
+	case BTSPI_PM_SYSTEM_RESUMING:      return "SYSTEM_RESUMING";
+	case BTSPI_PM_SYSTEM_RESUMED:       return "SYSTEM_RESUMED";
+	default:                            return "UNKNOWN";
+	}
+}
 #endif //__LINUX_SPI_CNSS_PROTO_H
