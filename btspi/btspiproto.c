@@ -2742,6 +2742,15 @@ static int btspi_controller_init(struct btspi_priv *spi_drv)
 	spi_stub_driver_reg_cb(notification_to_schedule_wq);
 #else
 	enable_irq(spi_drv->irq);
+	/*
+	 * Mark this IRQ as a wakeup source so the MSM GIC does not mask it
+	 * during system suspend (deep sleep).  Without this, the BT controller
+	 * asserting the IRQ line while MSM is in deep sleep is silently ignored
+	 * until the next unrelated wakeup event, causing 1-5 second delays in
+	 * btspi_irq() being called.  enable_irq_wake() tells the kernel to keep
+	 * this IRQ unmasked in the GIC wakeup domain so it can wake the system.
+	 */
+	enable_irq_wake(spi_drv->irq);
 	if (gpio_get_value(spi_drv->gpio)) {
 		pr_err("%s: irq gpio is high which should not suppose to be high", __func__);
 	}
@@ -3405,6 +3414,11 @@ skip_wakeup:
 	spi_drv->usr_cnt--;
 	BTSPI_DBG(spi_drv, "%s usr_cnt = %d\n", __func__, spi_drv->usr_cnt);
 	if (spi_drv->usr_cnt == 0) {
+		/*
+		 * Remove wakeup capability before disabling the IRQ.
+		 * Paired with enable_irq_wake() in btspi_controller_init().
+		 */
+		disable_irq_wake(spi_drv->irq);
 		disable_irq(spi_drv->irq);
 		spi_drv->client_init = false;
 		kthread_flush_worker(spi_drv->bh_worker);
@@ -3788,6 +3802,12 @@ static int btspi_probe(struct spi_device *spi)
 		BTSPI_ERR(spi_drv, "IRQ request failed %d\n", ret);
 		goto probe_err;
 	}
+	/*
+	 * Mark the device as wakeup-capable so the PM core allows
+	 * enable_irq_wake() to succeed and registers the IRQ with the
+	 * wakeup domain of the GIC.
+	 */
+	device_init_wakeup(dev, true);
 
 	if (of_property_read_u32(node , "spi-max-freq", &spi_drv->spi_max_freq)) {
 		BTSPI_ERR(spi_drv, "SPI max freq not specified\n");
@@ -3845,6 +3865,10 @@ static void btspi_remove(struct spi_device *spi)
 
 	spi_drv = spi_get_drvdata(spi);
 	BTSPI_DBG(spi_drv, "%s PID =%d\n", __func__, current->pid);
+
+	/* Undo device_init_wakeup() set in btspi_probe() */
+	device_init_wakeup(spi_drv->dev, false);
+
 #ifdef CONFIG_SLEEP
 	pm_runtime_disable(spi_drv->dev);
 #endif
