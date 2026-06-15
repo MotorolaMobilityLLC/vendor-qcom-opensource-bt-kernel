@@ -876,7 +876,7 @@ static void bt_configure_wake_capable(struct device_node *child)
 	int ret;
 	gpio_id_n = of_property_count_u32_elems(child, "mpm_wake_set_gpios");
 	if (gpio_id_n > 0) {
-		pr_err("Num of GPIOs to be setup for interrupt wakeup capable: %d\n",
+		pr_info("Num of GPIOs to be setup for interrupt wakeup capable: %d\n",
 			     gpio_id_n);
 		for (i = 0; i < gpio_id_n; i++) {
 			ret = of_property_read_u32_index(child,
@@ -892,12 +892,12 @@ static void bt_configure_wake_capable(struct device_node *child)
 				pr_err("Failed to setup gpio_id: %d as interrupt wakeup capable, ret: %d\n",
 					     gpio_id, ret);
 			} else {
-				pr_err("gpio_id: %d successfully setup for interrupt wakeup capable\n",
+				pr_info("gpio_id: %d successfully setup for interrupt wakeup capable\n",
 					     gpio_id);
 			}
 		}
 	} else {
-		pr_err("No GPIOs to be setup for interrupt wakeup capable\n");
+		pr_debug("No GPIOs to be setup for interrupt wakeup capable\n");
 	}
 }
 
@@ -921,7 +921,7 @@ static int bt_xmem_configure_gpio(int on)
 			return rc;
 		}
 
-		pr_err("%s: pulling BT_EN GPIO to high", __func__);
+		pr_info("%s: pulling BT_EN GPIO to high", __func__);
 		rc = gpio_direction_output(bt_reset_gpio, 0);
 		if (rc) {
 			pr_err("%s: Unable to set direction\n", __func__);
@@ -929,7 +929,7 @@ static int bt_xmem_configure_gpio(int on)
 		}
 		msleep(50);
 
-		pr_err("%s: pulling BT_EN GPIO to high", __func__);
+		pr_info("%s: pulling BT_EN GPIO to high", __func__);
 		rc = gpio_direction_output(bt_reset_gpio, 1);
 		if (rc) {
 			pr_err("%s: Unable to set direction\n", __func__);
@@ -943,7 +943,7 @@ static int bt_xmem_configure_gpio(int on)
 				return rc;
 			}
 
-			pr_err("%s: pulling WLAN GPIO to low", __func__);
+			pr_info("%s: pulling WLAN GPIO to low", __func__);
 			rc = gpio_direction_output(wl_reset_gpio, 0);
 			if (rc) {
 				pr_err("Unable to set direction\n");
@@ -951,7 +951,7 @@ static int bt_xmem_configure_gpio(int on)
 			}
 
 			msleep(50);
-			pr_err("%s: pulling WLAN GPIO to high", __func__);
+			pr_info("%s: pulling WLAN GPIO to high", __func__);
 			rc = gpio_direction_output(wl_reset_gpio, 1);
 			if (rc) {
 				pr_err("Unable to set direction\n");
@@ -959,9 +959,9 @@ static int bt_xmem_configure_gpio(int on)
 			}
 			msleep(50);
 		}
-		pr_err("%s BT_EN gpio state %d", __func__, gpio_get_value(bt_reset_gpio));
+		pr_info("%s BT_EN gpio state %d", __func__, gpio_get_value(bt_reset_gpio));
 		if (wl_reset_gpio >= 0)
-			pr_err("%s WLAN_EN gpio state %d", __func__, gpio_get_value(wl_reset_gpio));
+			pr_info("%s WLAN_EN gpio state %d", __func__, gpio_get_value(wl_reset_gpio));
 	} else {
 		gpio_set_value(bt_reset_gpio, 0);
 		if (wl_reset_gpio >= 0)
@@ -1179,10 +1179,10 @@ static int handle_pwr_disable_req(int core, int reg_num, int retenion_state, int
 		if (fmd_state && vregs->fmd_mode_set) {
 			if (retenion_state != RETENTION_IDLE) {
 				vreg_disable_retention(vregs);
-				pr_err("%s: Brought %s reg out-of retention for FMD\n",
+				pr_info("%s: Brought %s reg out-of retention for FMD\n",
 					__func__, vregs->name);
 			}
-			pr_err("%s: Keeping %s reg on power-on state for FMD\n",
+			pr_info("%s: Keeping %s reg on power-on state for FMD\n",
 				__func__, vregs->name);
 		} else {
 			rc = vreg_disable(vregs);
@@ -1379,7 +1379,7 @@ static int vote_wlan_reg_for_fmd(void)
 
 	if (vregs->is_enabled) {
 		power_src.platform_state[log_indx] = regulator_get_voltage(vregs->reg);
-		pr_err("%s: Regulator %s voted-on Successfully\n", __func__, vregs->name);
+		pr_info("%s: Regulator %s voted-on Successfully\n", __func__, vregs->name);
 	} else {
 		pr_err("%s: Regulator qcom,bt-vdd-wlan-aon is not enabled\n", __func__);
 		return -1;
@@ -1628,7 +1628,7 @@ static int dt_parse_vreg_info(struct device *dev, struct device_node *child,
 		snprintf(prop_name, sizeof(prop_name), "%s-config", vreg->name);
 		prop = of_get_property(np, prop_name, &len);
 		if (!prop) {
-			pr_err("%s: Property %s %s, use default\n",
+			pr_debug("%s: Property %s %s, use default\n",
 				__func__, prop_name,
 				prop ? "invalid format" : "doesn't exist");
 		} else if (len == (5 * sizeof(__be32))) {
@@ -1637,10 +1637,10 @@ static int dt_parse_vreg_info(struct device *dev, struct device_node *child,
 			vreg->load_curr = be32_to_cpup(&prop[2]);
 			vreg->is_retention_supp = be32_to_cpup(&prop[3]);
 			vreg->fmd_mode_set = be32_to_cpup(&prop[4]);
-			pr_err("%s: FMD mode %d for regulator %s\n", __func__,
+			pr_info("%s: FMD mode %d for regulator %s\n", __func__,
 							vreg->fmd_mode_set, vreg->name);
 		} else if (len != (4 * sizeof(__be32))) {
-			pr_err("%s: Property %s %s, use default\n",
+			pr_debug("%s: Property %s %s, use default\n",
 				__func__, prop_name,
 				prop ? "invalid format" : "doesn't exist");
 		} else {
@@ -1650,11 +1650,11 @@ static int dt_parse_vreg_info(struct device *dev, struct device_node *child,
 			vreg->is_retention_supp = be32_to_cpup(&prop[3]);
 		}
 
-		pr_err("%s: Got regulator: %s, min_vol: %u, max_vol: %u, load_curr: %u,is_retention_supp: %u\n",
+		pr_info("%s: Got regulator: %s, min_vol: %u, max_vol: %u, load_curr: %u,is_retention_supp: %u\n",
 			__func__, vreg->name, vreg->min_vol, vreg->max_vol,
 			vreg->load_curr, vreg->is_retention_supp);
 	} else {
-		pr_err("%s: %s is not provided in device tree\n", __func__,
+		pr_debug("%s: %s is not provided in device tree\n", __func__,
 			vreg_name);
 	}
 	return ret;
@@ -1700,7 +1700,7 @@ static int bt_dt_parse_clk_info(struct device *dev,
 
 		*clk_data = clk;
 	} else {
-		pr_err("%s: clocks is not provided in device tree\n", __func__);
+		pr_warn("%s: clocks is not provided in device tree\n", __func__);
 	}
 
 err:
@@ -1740,14 +1740,14 @@ static int get_gpio_dt_pinfo(struct platform_device *pdev)
 		of_get_named_gpio(child,
 					"qcom,wl-reset-gpio", 0);
 	if (pwr_data->wl_gpio_sys_rst < 0)
-		pr_err("%s: wl-reset-gpio not provided in device tree\n",
+		pr_warn("%s: wl-reset-gpio not provided in device tree\n",
 			__func__);
 
 	pwr_data->bt_gpio_resetb =
 		of_get_named_gpio(child,
 					"qcom,wl-resetb-gpio", 0);
 	if (pwr_data->bt_gpio_resetb < 0)
-		pr_err("%s: bt_gpio_resetb not provided in device tree\n",
+		pr_warn("%s: bt_gpio_resetb not provided in device tree\n",
 			__func__);
 
 	pwr_data->bt_gpio_sw_ctrl  =
@@ -1860,7 +1860,7 @@ static int get_power_dt_pinfo(struct platform_device *pdev)
 			if (is_wlan_mx_buck(&pwr_data->platform_vregs[i])) {
 				pwr_data->wlan_vregs = &pwr_data->platform_vregs[i];
 				pwr_data->platform_num_vregs--;
-				pr_err("%s: Found wlan regulator for FMD Operations '%s'\n",
+				pr_info("%s: Found wlan regulator for FMD Operations '%s'\n",
 					__func__, (pwr_data->wlan_vregs)->name);
 			}
 			rc = dt_parse_vreg_info(&(pdev->dev), NULL,
@@ -1974,7 +1974,7 @@ static void bt_signal_handler(struct work_struct *w_arg)
 		pr_err("%s: failed (%d) to send SIG to HAL(%d)\n", __func__,
 				rc, pwr_data->reftask_bt->pid);
 	else
-		pr_err("%s: Signal to BT HAL (PID-%d) succesfull\n", __func__,
+		pr_info("%s: Signal to BT HAL (PID-%d) succesfull\n", __func__,
 				pwr_data->reftask_bt->pid);
 
 	mutex_unlock(&bt_client_task_lock);
@@ -2010,7 +2010,7 @@ static void uwb_signal_handler(struct work_struct *w_arg)
 		pr_err("%s: failed (%d) to send SIG to HAL(%d)\n", __func__,
 				rc, pwr_data->reftask_uwb->pid);
 	else
-		pr_err("%s: Signal to UWB HAL (PID-%d) succesfull\n", __func__,
+		pr_info("%s: Signal to UWB HAL (PID-%d) succesfull\n", __func__,
 				pwr_data->reftask_uwb->pid);
 
 	mutex_unlock(&uwb_client_task_lock);
@@ -2777,7 +2777,7 @@ static int schedule_client_voting(enum plt_pwr_state request)
 	mutex_unlock(&pwr_data->pwr_mtx);
 	ret = wait_event_interruptible_timeout(*rsp_wait_q, (*status) != PWR_WAITING_RSP,
 					       msecs_to_jiffies(BTPOWER_CONFIG_MAX_TIMEOUT));
-	pr_err("%s: %d", __func__, *status);
+	pr_info("%s: %d", __func__, *status);
 	if (ret == 0) {
 		pr_err("%s: failed to vote %d due to timeout", __func__, request);
 		ret = -ETIMEDOUT;
@@ -3236,7 +3236,7 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	}
 	case BT_CMD_FMD_OPERATION: {
-		pr_err("%s: BT_CMD_FMD_OPERATION\n", __func__);
+		pr_info("%s: BT_CMD_FMD_OPERATION\n", __func__);
 		if (copy_from_user(&fmdStruct, (char *)arg, sizeof(fmdStruct))) {
 			pr_err("%s: copy to user failed\n", __func__);
 			ret = -EFAULT;
@@ -3267,7 +3267,7 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		}
 		break;
 	case BT_CMD_GET_CHIPSET_ID:
-		pr_err("%s: BT_CMD_GET_CHIPSET_ID = %s\n", __func__,
+		pr_info("%s: BT_CMD_GET_CHIPSET_ID = %s\n", __func__,
 			pwr_data->compatible);
 		if (copy_to_user((void __user *)arg, pwr_data->compatible,
 		    MAX_PROP_SIZE)) {
@@ -3328,7 +3328,7 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	case UWB_GET_SSR_STATE:
 		current_ssr_state = get_sub_state();
-		pr_err("%s: UWB_GET_SSR_STATE current_ssr_state:%d\n", __func__,
+		pr_info("%s: UWB_GET_SSR_STATE current_ssr_state:%d\n", __func__,
 			current_ssr_state);
 		if (copy_to_user((void __user *)arg, &current_ssr_state,
 			sizeof(current_ssr_state))) {
