@@ -54,6 +54,27 @@ enum cmd_type {
 	SRESET = 6,
 	PROTOCOL_SWITCH = 7,
 	PROTOCOL_VERSION_READ = 8,
+	/*
+	 * STALE_IRQ_FLAG_READ: read the stale_irq_retry_fail_flag from the
+	 * kernel driver without using ioctl.  User space sets cmd to this
+	 * value in spi_client_request and calls read(); the kernel writes
+	 * a u32 (0 or 1) to data_buf.
+	 */
+	STALE_IRQ_FLAG_READ = 9,
+	/*
+	 * SET_NOP_LEN: set nop_cmd_len in the kernel driver at runtime.
+	 * User space sets cmd=SET_NOP_LEN and data_len=<new_length> in
+	 * spi_usr_request and calls write().  Valid range: [1, 99].
+	 * Equivalent to BT's BTSPI_SET_NOP_LEN ioctl (0xBC03).
+	 */
+	SET_NOP_LEN = 10,
+	/*
+	 * SET_CRF_RETRY: set crf_retry_max in the kernel driver at runtime.
+	 * User space sets cmd=SET_CRF_RETRY and data_len=<retry_count> in
+	 * spi_usr_request and calls write().
+	 * Equivalent to BT's BTSPI_SET_CRF_RETRY ioctl (0xBC04).
+	 */
+	SET_CRF_RETRY = 11,
 };
 
 /*

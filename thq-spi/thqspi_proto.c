@@ -42,7 +42,7 @@ static void thqspi_do_work(struct thqspi_priv *spi_drv);
 /**
  * FTrace logging
  */
-void thqspi_trace_log(struct device *dev, const char *fmt, ...)
+static void thqspi_trace_log(struct device *dev, const char *fmt, ...)
 {
 	struct va_format vaf = {
 				.fmt = fmt,
@@ -81,7 +81,7 @@ static void thqspi_print_host_status_registers(struct thqspi_priv *spi_drv, Host
  * @size: total size str
  * return: void
  */
-void thqspi_prepare_data_log(struct thqspi_priv *thqspi_drv, char *prefix,
+static void thqspi_prepare_data_log(struct thqspi_priv *thqspi_drv, char *prefix,
 	char *str, int total, int offset, int size)
 {
 	char buf[DATA_BYTES_PER_LINE * 5];
@@ -100,7 +100,7 @@ void thqspi_prepare_data_log(struct thqspi_priv *thqspi_drv, char *prefix,
  * @size: size of memory to allocate
  * return: pointer to allocated memory if success, null otherwise
  */
-void* thqspi_kzalloc(struct thqspi_priv *thqspi_drv, int size)
+static void* thqspi_kzalloc(struct thqspi_priv *thqspi_drv, int size)
 {
 	void *ptr = NULL;
 	mutex_lock(&thqspi_drv->mem_lock);
@@ -123,7 +123,7 @@ void* thqspi_kzalloc(struct thqspi_priv *thqspi_drv, int size)
  * @ptr: pointer to allocated memory
  * return: void
  */
-void thqspi_kfree(struct thqspi_priv *thqspi_drv, void **ptr)
+static void thqspi_kfree(struct thqspi_priv *thqspi_drv, void **ptr)
 {
 	mutex_lock(&thqspi_drv->mem_lock);
 	if (*ptr) {
