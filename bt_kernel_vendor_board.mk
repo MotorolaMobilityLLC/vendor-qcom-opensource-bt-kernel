@@ -8,9 +8,9 @@ ifeq ($(TARGET_USES_QMAA),true)
            ifeq ($(TARGET_USES_QMAA_OVERRIDE_BLUETOOTH_AUDIO), true)
              ifeq ($(call is-board-platform-in-list, sun canoe chora art), true)
                BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/btfmcodec.ko
-               ifneq ($(call is-board-platform-in-list, art), true)
-                 BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/btfm_slim_codec.ko
-               endif
+
+               BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/btfm_slim_codec.ko
+
                BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/bt_fm_swr.ko
              else
                BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/bt_fm_slim.ko
@@ -35,9 +35,9 @@ else
      ifeq ($(TARGET_USES_QMAA_OVERRIDE_BLUETOOTH_AUDIO), true)
        ifeq ($(call is-board-platform-in-list, sun canoe chora art), true)
          BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/btfmcodec.ko
-         ifneq ($(call is-board-platform-in-list, art), true)
-           BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/btfm_slim_codec.ko
-         endif
+
+         BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/btfm_slim_codec.ko
+
          BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/bt_fm_swr.ko
        else
          BT_KERNEL_DRIVER += $(KERNEL_MODULES_OUT)/bt_fm_slim.ko
