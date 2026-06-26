@@ -1854,8 +1854,7 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 				return ret;
 			}
 
-			if ((ret >= 0) && spi_drv->state_transition &&
-				gpio_get_value(spi_drv->gpio)) {
+			if ((ret >= 0) && gpio_get_value(spi_drv->gpio)) {
 				SPI_CNSS_ERR(spi_drv,"%s: IRQ failed to clear after wakeup, retrying",__func__);
 				spi_cnss_clear_irq(spi_drv);//if Peri waking up from sleep misses first clear irq
 				ret = spi_cnss_read_len(spi_drv);
