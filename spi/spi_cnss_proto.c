@@ -2367,7 +2367,8 @@ static int spi_cnss_controller_init(struct spi_cnss_priv *spi_drv)
 		if (ret < 0) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Controller is in bad state or not powered on: %d\n",__func__, ret);
 			spi_drv->client_state = ASLEEP;
-			return -EIO;
+			ret = -EIO;
+			goto error;
 		} else {
 			spi_drv->client_state = AWAKE;
 		}
@@ -2525,6 +2526,14 @@ static int spi_cnss_open(struct inode *inode, struct file *filp)
 		if (ret < 0) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError spi_cnss_controller_init failed\n", __func__);
 			spi_cnss_kfree(spi_drv, (void **)&spi_drv->client_irq_buf);
+			/*
+			 * Undo enable_irq_wake() and enable_irq() that were called
+			 * inside spi_cnss_controller_init().  Both must be released
+			 * on every error path to avoid leaving the IRQ permanently
+			 * marked as a wakeup source and to balance the enable/disable
+			 * reference counts.
+			 */
+			disable_irq_wake(spi_drv->irq);
 			disable_irq(spi_drv->irq);
 			spi_drv->client_init = false;
 			spi_cnss_free_allocated_memory(spi_drv);
