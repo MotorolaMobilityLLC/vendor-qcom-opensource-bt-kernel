@@ -480,6 +480,7 @@ void fmd_reboot_on_usb_detection(unsigned char arg);
 void fmd_write_stop_counter(unsigned char arg);
 void fmd_set_cont_after_pon(unsigned char arg);
 void bt_power_get_transport(struct device *pdev);
+static int schedule_client_voting(enum plt_pwr_state request);
 
 static struct {
 	int platform_state[BT_POWER_SRC_SIZE];
@@ -1000,6 +1001,7 @@ static int bt_configure_gpios(int on)
 					__func__, bt_reset_gpio, rc);
 			return rc;
 		}
+		pwr_data->bt_gpio_sys_rst_requested = true;
 		if (bt_resetb_gpio  >=  0) {
 			rc = gpio_request(bt_resetb_gpio, "bt_resetb_gpio_n");
 			if (rc) {
@@ -1007,6 +1009,7 @@ static int bt_configure_gpios(int on)
 						__func__, bt_resetb_gpio, rc);
 				return rc;
 			}
+			pwr_data->bt_gpio_resetb_requested = true;
 		}
 
 		pr_info("BTON:Turn Bt OFF asserting BT_EN to low\n");
@@ -1129,6 +1132,7 @@ static int bt_configure_gpios(int on)
 			if  (rc)  {
 				pr_err("unable to request Debug Gpio\n");
 			}  else  {
+				pwr_data->bt_gpio_debug_requested = true;
 				rc = gpio_direction_output(bt_debug_gpio,  1);
 				if (rc)
 					pr_err("%s:Prob Set Debug-Gpio\n",
@@ -1267,14 +1271,23 @@ static int bt_regulators_pwr(int pwr_state)
 		}
 gpio_fail:
 		if (!get_fmd_mode()) {
-			if (pwr_data->bt_gpio_sys_rst > 0)
+			if (pwr_data->bt_gpio_sys_rst > 0 &&
+			    pwr_data->bt_gpio_sys_rst_requested) {
 				gpio_free(pwr_data->bt_gpio_sys_rst);
-			if (pwr_data->bt_gpio_debug  >  0)
+				pwr_data->bt_gpio_sys_rst_requested = false;
+			}
+			if (pwr_data->bt_gpio_debug > 0 &&
+			    pwr_data->bt_gpio_debug_requested) {
 				gpio_free(pwr_data->bt_gpio_debug);
+				pwr_data->bt_gpio_debug_requested = false;
+			}
 			if (pwr_data->bt_chip_clk)
 				bt_clk_disable(pwr_data->bt_chip_clk);
-			if (pwr_data->bt_gpio_resetb  >  0)
+			if (pwr_data->bt_gpio_resetb > 0 &&
+			    pwr_data->bt_gpio_resetb_requested) {
 				gpio_free(pwr_data->bt_gpio_resetb);
+				pwr_data->bt_gpio_resetb_requested = false;
+			}
 		}
 regulator_fail:
 		rc = handle_pwr_disable_req(BT_CORE,
@@ -1448,10 +1461,16 @@ static int platform_regulators_pwr(int pwr_state)
 		}
 gpio_failed:
 		if (!get_fmd_mode()) {
-			if (pwr_data->bt_gpio_sys_rst > 0)
+			if (pwr_data->bt_gpio_sys_rst > 0 &&
+			    pwr_data->bt_gpio_sys_rst_requested) {
 				gpio_free(pwr_data->bt_gpio_sys_rst);
-			if (pwr_data->bt_gpio_debug  >  0)
+				pwr_data->bt_gpio_sys_rst_requested = false;
+			}
+			if (pwr_data->bt_gpio_debug > 0 &&
+			    pwr_data->bt_gpio_debug_requested) {
 				gpio_free(pwr_data->bt_gpio_debug);
+				pwr_data->bt_gpio_debug_requested = false;
+			}
 		}
 regulator_failed:
 		rc = handle_pwr_disable_req(PLATFORM_CORE,
@@ -1530,15 +1549,22 @@ static int power_regulators(int core_type, int mode)
 static int btpower_toggle_radio(void *data, bool blocked)
 {
 	int ret = 0;
-	int (*power_control)(int Core, int enable);
 
-	power_control =
-		((struct platform_pwr_data *)data)->power_setup;
+	if (previous != blocked) {
+		/*
+		 * Route through the same serialized workqueue used by the
+		 * ioctl path to prevent races between rfkill and bt_power_vote.
+		 */
+		if (blocked)
+			ret = schedule_client_voting(POWER_OFF_BT);
+		else
+			ret = schedule_client_voting(POWER_ON_BT);
 
-	if (previous != blocked)
-		ret = (*power_control)(BT_CORE, !blocked);
-	if (!ret)
-		previous = blocked;
+		if (ret >= 0) {
+			previous = blocked;
+			ret = 0;
+		}
+	}
 	return ret;
 }
 
@@ -2199,10 +2225,20 @@ static void bt_power_remove(struct platform_device *pdev)
 static int bt_power_remove(struct platform_device *pdev)
 #endif
 {
+	int i;
+
 	dev_dbg(&pdev->dev, "%s\n", __func__);
 	probe_finished = false;
 	btpower_rfkill_remove(pdev);
 	bt_power_vreg_put();
+
+	/* Unblock any callers waiting in schedule_client_voting() */
+	for (i = 0; i < BTPWR_MAX_REQ; i++) {
+		pwr_data->wait_status[i] = -ENODEV;
+		wake_up_interruptible(&pwr_data->rsp_wait_q[i]);
+	}
+	cancel_work_sync(&pwr_data->wq_pwr_voting);
+
 	if (pwr_data->is_multi_tech_soc_dt)
 		destroy_workqueue(pwr_data->workq);
 	destroy_workqueue(pwr_data->pwr_vote_wq);
@@ -2772,6 +2808,9 @@ static int schedule_client_voting(enum plt_pwr_state request)
 	int *status;
 	int ret = 0;
 	uint32_t req = (uint32_t)request;
+
+	if (!probe_finished)
+		return -ENODEV;
 
 	mutex_lock(&pwr_data->pwr_mtx);
 	skb = alloc_skb(sizeof(uint32_t), GFP_KERNEL);
