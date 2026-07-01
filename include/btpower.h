@@ -305,6 +305,7 @@ struct fmdOperationStruct {
 	unsigned char socFwVer;
 	short int rebootStatus;
 	short int fmdCycles;
+	short int cont_after_pon;
 };
 
 struct vreg_data {
@@ -413,6 +414,7 @@ struct platform_pwr_data {
 	struct nvmem_cell *nvmem_cell_fmd_set;
 	struct nvmem_cell *nvmem_cell_fmd_chg_pon;
 	struct nvmem_cell *nvmem_cell_fmd_cnt2_stop;
+	struct nvmem_cell *nvmem_cell_fmd_cont_after_pon;
 	u32 fmd_clk_gpio_id;
 	bool is_xmem_enabled;
 };
