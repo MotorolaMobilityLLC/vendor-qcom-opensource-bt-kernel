@@ -579,7 +579,7 @@ static int prepare_notifiers(struct spi_cnss_priv *spi_drv,
 static int spi_cnss_build_transfer_v2(struct spi_cnss_priv *spi_drv,
 			u8* tx_buf, u8* rx_buf, int payload_len, int len, bool update_hlen) {
 	struct spi_transfer *xfer;
-	u8 ret;
+	int ret;
 	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
 	mutex_lock(&spi_drv->sleep_lock);
 	SPI_CNSS_DBG(spi_drv,"%s: len = %d, payload = %d\n",__func__, len, payload_len);

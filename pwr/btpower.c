@@ -3156,11 +3156,11 @@ static int uwb_kernel_panic(unsigned long arg) {
 		ret = -EFAULT;
 	}
 
-	pr_err("%s: UWB kernel panic SourceSubsystem:%s, PrimaryReason:%s, SecondaryReason:%s, TransportErrCode:%s\n",
+	pr_err("%s: UWB kernel panic SourceSubsystem:%s, PrimaryReason:%s, SecondaryReason:%s, SpiTransportErrCode:%s\n",
 		__func__, CrashInfo.SubsystemString, CrashInfo.PrimaryReason,
 		CrashInfo.SecondaryReason, ConvertErrorCodeToString(CrashInfo.TransportErrCode));
 
-	panic("%s: UWB kernel panic SourceSubsystem:%s, PrimaryReason:%s, SecondaryReason:%s, TransportErrCode:%s\n",
+	panic("%s: UWB kernel panic SourceSubsystem:%s, PrimaryReason:%s, SecondaryReason:%s, SpiTransportErrCode:%s\n",
 		__func__, CrashInfo.SubsystemString, CrashInfo.PrimaryReason,
 		CrashInfo.SecondaryReason, ConvertErrorCodeToString(CrashInfo.TransportErrCode));
 	return ret;
