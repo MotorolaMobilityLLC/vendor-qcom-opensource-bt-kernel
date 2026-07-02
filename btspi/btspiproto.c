@@ -433,7 +433,17 @@ static int btspi_soft_reset(struct btspi_priv *spi_drv)
 		btspi_wait_for_pm_active(spi_drv);
 #endif
 
+	/*
+	 * btspi_read_base_context_info() touches spi_drv->mem_mngr buffers
+	 * that btspi_reallocate_memory() may free/realloc (on a version or
+	 * buffer-size change) and that the IRQ read path also accesses
+	 * under read_lock (see btspi_read_context_info's is_irq=true
+	 * branch). Take read_lock here so this reset-triggered read can't
+	 * race with a concurrent IRQ-driven read/reallocation.
+	 */
+	mutex_lock(&spi_drv->read_lock);
 	ret = btspi_read_base_context_info(spi_drv);
+	mutex_unlock(&spi_drv->read_lock);
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv,
 			"%s: Context base info read failed (ret=%d), "
@@ -525,12 +535,14 @@ static int btspi_soft_reset(struct btspi_priv *spi_drv)
 	memcpy(&soft_reset_buf[5], &val, sizeof(u32));
 
 	xfer = &spi_drv->spi_xfer1;
+	mutex_lock(&spi_drv->xfer1_desc_lock);
 	btspi_reinit_xfer(xfer, 1);
 
 	xfer->tx_buf = soft_reset_buf;
 	xfer->len = IRQ_WRITE_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
 	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1);
+	mutex_unlock(&spi_drv->xfer1_desc_lock);
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv,
 			"%s:BtSpiError spi write failed = %d(%pe) pm_state=%s pm_usage=%d\n",
@@ -987,6 +999,7 @@ static int btspi_read_len(struct btspi_priv *spi_drv)
 	clen_rx_buf = spi_drv->mem_mngr.len_rx_buf;
 	clen_tx_buf =  spi_drv->mem_mngr.len_tx_buf;
 	xfer = &spi_drv->spi_xfer1;
+	mutex_lock(&spi_drv->xfer1_desc_lock);
 	btspi_reinit_xfer(xfer, 1);
 	xfer->tx_buf = clen_tx_buf;
 	xfer->rx_buf = clen_rx_buf;
@@ -997,6 +1010,7 @@ static int btspi_read_len(struct btspi_priv *spi_drv)
 	xfer->len = FREAD_TX_SIZE + (2* FREAD_RX_SIZE);
 	xfer->speed_hz = spi_drv->spi_max_freq;
 	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1);
+	mutex_unlock(&spi_drv->xfer1_desc_lock);
 	BTSPI_DBG(spi_drv,"%s: spi xfer returned\n",__func__);
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv,
@@ -1053,12 +1067,14 @@ static int btspi_clear_irq(struct btspi_priv *spi_drv)
 	memcpy(&spi_drv->client_irq_buf[1], &addr, ADDR_BYTES);
 
 	xfer = &spi_drv->spi_xfer1;
+	mutex_lock(&spi_drv->xfer1_desc_lock);
 	btspi_reinit_xfer(xfer, 1);
 	xfer->tx_buf = spi_drv->client_irq_buf;
 	xfer->len = IRQ_WRITE_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
 
 	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1);
+	mutex_unlock(&spi_drv->xfer1_desc_lock);
 	BTSPI_DBG(spi_drv,"%s spi xfer returned\n",__func__);
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv,
@@ -1184,6 +1200,7 @@ static int __btspi_read_msg(struct btspi_priv *spi_drv)
 #endif
 
 		xfer = &spi_drv->spi_xfer1;
+		mutex_lock(&spi_drv->xfer1_desc_lock);
 		btspi_reinit_xfer(xfer, 1);
 		xfer->tx_buf = tx_buf;
 		xfer->rx_buf = rx_buf;
@@ -1198,6 +1215,7 @@ static int __btspi_read_msg(struct btspi_priv *spi_drv)
 		}
 		xfer->len = len;
 		ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1);
+		mutex_unlock(&spi_drv->xfer1_desc_lock);
 		if (ret < 0) {
 			BTSPI_ERR(spi_drv,
 				"%s:BtSpiError spi xfer failed = %d(%pe) pm_state=%s pm_usage=%d\n",
@@ -1754,6 +1772,7 @@ static int btspi_read_v2_crf(struct btspi_priv *spi_drv)
 //	memset(clen_rx_buf, 0, SPI_V2_CRF_LEN);
 
 	xfer = &spi_drv->spi_xfer1;
+	mutex_lock(&spi_drv->xfer1_desc_lock);
 	btspi_reinit_xfer(xfer, 1);
 	xfer->tx_buf = clen_tx_buf;
 	xfer->rx_buf = clen_rx_buf;
@@ -1763,8 +1782,9 @@ static int btspi_read_v2_crf(struct btspi_priv *spi_drv)
 	memcpy(&clen_tx_buf[1], &addr, ADDR_BYTES);
 	xfer->len = SPI_V2_CRF_LEN;
 	xfer->speed_hz = spi_drv->spi_max_freq;
-	
+
 	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1);
+	mutex_unlock(&spi_drv->xfer1_desc_lock);
 	BTSPI_DBG(spi_drv,"%s: bspi xfer returned\n",__func__);
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv,
@@ -1835,6 +1855,7 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 	spi_stub_driver_process_incoming_cmd(txbuf, rxbuf, 9);
 #else
 	xfer = &spi_drv->spi_xfer1;
+	mutex_lock(&spi_drv->xfer1_desc_lock);
 	btspi_reinit_xfer(xfer, 1);
 	xfer->tx_buf = txbuf;
 	xfer->rx_buf = rxbuf;
@@ -1842,6 +1863,7 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 	xfer->speed_hz = spi_drv->spi_max_freq;
 	BTSPI_DBG(spi_drv, "%s: calling single transfer\n",__func__);
 	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1);
+	mutex_unlock(&spi_drv->xfer1_desc_lock);
 #endif
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv,
@@ -1893,7 +1915,18 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 			__func__, spi_drv->client.buffer_pointer, spi_drv->client.CBUF_LEN_ADDR,spi_drv->client.HBUF_LEN_ADDR);
 		BTSPI_ERR(spi_drv,"%s: HCINT_BASE_ADDR = %x, CHINT_BASE_ADDR = %x, HBUF_BASE_ADDR = %x, CBUF_BASE_ADDR = %x\n", __func__, spi_drv->client.HCINT_BASE_ADDR, spi_drv->client.CHINT_BASE_ADDR,spi_drv->client.HBUF_BASE_ADDR, spi_drv->client.CBUF_BASE_ADDR);
 
-		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_INVALID || spi_drv->client.CBUF_SIZE == 0 || spi_drv->client.HBUF_SIZE == 0) {
+		/*
+		 * Reject anything outside the legal protocol-version range
+		 * ({V1, V2}), not just INVALID(0). A torn/garbage SPI read
+		 * (e.g. from a caller racing on the shared spi_xfer1/spi_msg1
+		 * descriptor) can produce values that are nonzero but still
+		 * not a value the controller could legitimately report; those
+		 * must not be treated as a real protocol-version change below.
+		 */
+		if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_INVALID ||
+			(spi_drv->spi_protocol_ver != SPI_PROTOCOL_V1 &&
+			 spi_drv->spi_protocol_ver != SPI_PROTOCOL_V2) ||
+			spi_drv->client.CBUF_SIZE == 0 || spi_drv->client.HBUF_SIZE == 0) {
 			BTSPI_ERR(spi_drv, "%s: BtSpiError invalid data from chip, aborting ver %d CBUF %x HBUF %x\n",
 				__func__, spi_drv->spi_protocol_ver, spi_drv->client.CBUF_SIZE, spi_drv->client.HBUF_SIZE);
 			ret = -EINVAL;
@@ -1903,9 +1936,35 @@ static int btspi_read_base_context_info(struct btspi_priv *spi_drv)
 		if (current_spi_protocol_version != spi_drv->spi_protocol_ver) {
 			BTSPI_ERR(spi_drv, "%s change in protocol version from %d to %d", __func__,
 				(int)current_spi_protocol_version, (int)spi_drv->spi_protocol_ver);
+			/*
+			 * Sanity-check buffer sizes before freeing and reallocating.
+			 * A corrupted SPI read can produce a valid protocol version
+			 * but garbage HBUF_SIZE/CBUF_SIZE (e.g. 7 MB).  Proceeding
+			 * would free all buffers, fail the huge allocation, and leave
+			 * tx_payload NULL — causing a NULL deref in btspi_prepare_xfer.
+			 */
+			if (spi_drv->client.CBUF_SIZE > BTSPI_MAX_BUF_SIZE ||
+			    spi_drv->client.HBUF_SIZE > BTSPI_MAX_BUF_SIZE) {
+				BTSPI_ERR(spi_drv,
+					"%s: BtSpiError buf sizes out of range CBUF %x HBUF %x, keeping old memory\n",
+					__func__, spi_drv->client.CBUF_SIZE, spi_drv->client.HBUF_SIZE);
+				ret = -EINVAL;
+				goto error;
+			}
 			btspi_reallocate_memory(spi_drv);
 		} else if(((CBUF_SIZE != spi_drv->client.CBUF_SIZE) || (HBUF_SIZE != spi_drv->client.HBUF_SIZE))) {
 			BTSPI_ERR(spi_drv, "%s: change in CBUF or HBUF size\n", __func__);
+			/*
+			 * Same sanity check for buffer-size-only changes.
+			 */
+			if (spi_drv->client.CBUF_SIZE > BTSPI_MAX_BUF_SIZE ||
+			    spi_drv->client.HBUF_SIZE > BTSPI_MAX_BUF_SIZE) {
+				BTSPI_ERR(spi_drv,
+					"%s: BtSpiError buf sizes out of range CBUF %x HBUF %x, keeping old memory\n",
+					__func__, spi_drv->client.CBUF_SIZE, spi_drv->client.HBUF_SIZE);
+				ret = -EINVAL;
+				goto error;
+			}
 			btspi_reallocate_memory(spi_drv);
 		}
 error:
@@ -2101,8 +2160,20 @@ static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq)
 		}
 		mutex_unlock(&spi_drv->read_lock);
 	} else {
+		int base_ret;
+
 		pr_err("%s irq %d\n",__func__, is_irq);
-		if (btspi_read_base_context_info(spi_drv) >= 0) { 
+		/*
+		 * Guard this controller-init-time context read with read_lock,
+		 * matching the is_irq=true branch above, since both paths
+		 * read/reallocate the same spi_drv->mem_mngr buffers. Must be
+		 * released before calling btspi_read_context_info(spi_drv, true)
+		 * below, which re-acquires read_lock itself.
+		 */
+		mutex_lock(&spi_drv->read_lock);
+		base_ret = btspi_read_base_context_info(spi_drv);
+		mutex_unlock(&spi_drv->read_lock);
+		if (base_ret >= 0) {
 			if (!spi_drv->context_sync_ongoing) {
 #ifndef CONFIG_SPI_LOOPBACK_ENABLED
 				ret = btspi_read_context_info(spi_drv, true);
@@ -2704,6 +2775,7 @@ static int btspi_register_xfer(struct btspi_priv *spi_drv, u8 reg, u8 opcode)
 	spi_stub_driver_process_incoming_cmd(tx_buf,rx_buf, 8);
 #else
 	xfer = &spi_drv->spi_xfer1;
+	mutex_lock(&spi_drv->xfer1_desc_lock);
 	btspi_reinit_xfer(xfer, 1);
 	xfer->tx_buf = tx_buf;
 	if (reg == SPI_SLAVE_CONFIG_REG &&
@@ -2715,6 +2787,7 @@ static int btspi_register_xfer(struct btspi_priv *spi_drv, u8 reg, u8 opcode)
 	xfer->len = REG_TX_SIZE;
 	xfer->speed_hz = spi_drv->spi_max_freq;
 	ret = btspi_single_transfer(spi_drv, &spi_drv->spi_msg1);
+	mutex_unlock(&spi_drv->xfer1_desc_lock);
 #endif
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv,
@@ -3752,6 +3825,7 @@ static void btspi_init_params(struct btspi_priv *spi_drv)
 
 	mutex_init(&spi_drv->queue_lock);
 	mutex_init(&spi_drv->xfer_lock);
+	mutex_init(&spi_drv->xfer1_desc_lock);
 	mutex_init(&spi_drv->state_lock);
 	mutex_init(&spi_drv->read_lock);
 	mutex_init(&spi_drv->irq_lock);

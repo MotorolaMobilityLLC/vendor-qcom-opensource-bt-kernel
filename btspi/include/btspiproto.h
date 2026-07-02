@@ -61,6 +61,8 @@
 #define DUMMY_CYCLE               5
 #define REG_READ_DUMMY_CYCLE      2
 #define CONTEXT_BUF_SIZE          1050
+/* Maximum valid HBUF_SIZE / CBUF_SIZE reported by the controller (8 KB) */
+#define BTSPI_MAX_BUF_SIZE        (8 * 1024)
 #define WRITE_SIZE                (CMD_SIZE + ADDR_BYTES + PROTO_BYTE)
 #define NOTIFIER_WRITE_SIZE       9
 #define FREAD_TX_SIZE             (5 + DUMMY_CYCLE)//1 byte opcode + 4 byte addr + 4 byte dummy cycles
@@ -338,6 +340,10 @@ struct btspi_user {
  * @readq: wait queue for rx data
  * @queue_lock: mutex lock for tx list
  * @xfer_lock: mutex lock for spi transfer
+ * @xfer1_desc_lock: mutex protecting spi_xfer1/spi_msg1 descriptor setup
+ *                    (tx_buf/rx_buf/len writes) across its shared callers,
+ *                    so one caller's btspi_reinit_xfer()+field writes can't
+ *                    interleave with another's while the transfer is set up.
  * @usr_req: user request struct
  * @sync_wait: completion for user request
  * @bh_work: work to queue for bh ISR
@@ -383,6 +389,7 @@ struct btspi_priv {
 	//wait_queue_head_t readwq;
 	struct mutex queue_lock;
 	struct mutex xfer_lock;
+	struct mutex xfer1_desc_lock;
 	struct mutex read_lock;
 	struct mutex irq_lock;
 	struct mutex sleep_lock;
