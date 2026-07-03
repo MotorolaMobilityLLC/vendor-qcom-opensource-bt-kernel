@@ -159,7 +159,6 @@ def define_art(target):
         modules = [
             "btpower",
             "radio-i2c-rtc6226-qca",
-            "btfm_slim_codec",
             "spi_cnss_proto",
             "btspiproto",
             "btfmcodec",
@@ -168,7 +167,6 @@ def define_art(target):
          config_options = [
              "CONFIG_MSM_BT_POWER",
              "CONFIG_I2C_RTC6226_QCA",
-             "CONFIG_SLIM_BTFM_CODEC",
              "CONFIG_SPI_CNSS_PROTO",
              "CONFIG_BT_SPI_PROTOCOL",
              "CONFIG_FMD_ENABLE",
