@@ -2345,15 +2345,6 @@ static int spi_cnss_controller_init(struct spi_cnss_priv *spi_drv)
 	spi_stub_driver_reg_cb(notification_to_schedule_wq);
 #else
 	enable_irq(spi_drv->irq);
-	/*
-	 * Mark this IRQ as a wakeup source so the MSM GIC does not mask it
-	 * during system suspend (deep sleep).  Without this, the UWB controller
-	 * asserting the IRQ line while MSM is in deep sleep is silently ignored
-	 * until the next unrelated wakeup event, causing 1-5 second delays in
-	 * spi_cnss_irq() being called.  enable_irq_wake() tells the kernel to
-	 * keep this IRQ unmasked in the GIC wakeup domain so it can wake the system.
-	 */
-	enable_irq_wake(spi_drv->irq);
 
 	if (gpio_get_value(spi_drv->gpio)) {
 		SPI_CNSS_ERR(spi_drv, "%s: irq gpio is high which should not suppose to be high",
@@ -3154,11 +3145,6 @@ static int spi_cnss_release(struct inode *inode, struct file *filp)
 				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Failed to wakeup client\n",__func__);
 			}
 		}
-		/*
-		 * Remove wakeup capability before disabling the IRQ.
-		 * Paired with enable_irq_wake() in spi_cnss_open().
-		 */
-		disable_irq_wake(spi_drv->irq);
 		disable_irq(spi_drv->irq);
 		/*
 		 * For SPI V1 only: clear CLEN so the controller does not
@@ -3339,12 +3325,6 @@ static int spi_cnss_probe(struct spi_device *spi)
 		dev_err(dev, "IRQ request failed %d\n", ret);
 		return ret;
 	}
-	/*
-	 * Mark the device as wakeup-capable so the PM core allows
-	 * enable_irq_wake() to succeed and registers the IRQ with the
-	 * wakeup domain of the GIC.
-	 */
-	device_init_wakeup(dev, true);
 
 	if (of_property_read_u32(node , "spi-max-freq",
 					&spi_drv->spi_max_freq)) {
@@ -3510,10 +3490,6 @@ static void spi_cnss_remove(struct spi_device *spi)
 
 	spi_drv = spi_get_drvdata(spi);
 	SPI_CNSS_DBG(spi_drv, "%s PID =%d\n", __func__, current->pid);
-
-	/* Undo device_init_wakeup() set in spi_cnss_probe() */
-	device_init_wakeup(spi_drv->dev, false);
-
 	mutex_lock(&spi_drv->mem_lock);
 	if (spi_cnss_mem_base) {
 		vfree(spi_cnss_mem_base);
