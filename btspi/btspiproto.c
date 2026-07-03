@@ -1476,6 +1476,34 @@ static void btspi_send_msg(struct kthread_work *work)
 		spi_drv->send_msg_pm_wait_ms = btspi_wait_for_pm_active(spi_drv);
 #endif
 
+	/* If controller is still asleep (resume wakeup may have failed),
+	 * retry wakeup here. On failure report -ENODEV to the write() caller.
+	 */
+#ifdef CONFIG_SLEEP
+	if (spi_drv->sleep_enabled && spi_drv->client_state == ASLEEP) {
+		struct btspi_packet *user_pkt, *user_pkt_temp;
+
+		BTSPI_ERR(spi_drv, "%s: client asleep at TX, retrying wakeup\n", __func__);
+		btspi_wakeup_sequence(spi_drv);
+
+		if (spi_drv->client_state == ASLEEP) {
+			BTSPI_ERR(spi_drv, "%s:BtSpiError wakeup failed, aborting TX\n", __func__);
+			atomic_set(&spi_drv->soc_err_code, BTSPI_ERR_SOC_WAKEUP_FAILED);
+			spin_lock(&spi_drv->tx_list_lock);
+			list_for_each_entry_safe(user_pkt, user_pkt_temp,
+						 &spi_drv->tx_list, list)
+			usr = &spi_drv->user[user_pkt->id];
+			spin_unlock(&spi_drv->tx_list_lock);
+			if (usr)
+				complete(&usr->sync_wait);
+			else
+				BTSPI_ERR(spi_drv, "%s: stale work, writer gone\n", __func__);
+			return;
+		}
+		BTSPI_ERR(spi_drv, "%s: wakeup retry succeeded\n", __func__);
+	}
+#endif
+
 	ret = __btspi_send_msg(spi_drv, &usr);
 	if (ret == 0) {
 		BTSPI_DBG(spi_drv, "%s: Sync wait completed\n",__func__);
@@ -2314,9 +2342,18 @@ void btspi_wakeup_sequence(struct btspi_priv *spi_drv)
 {
 	int ret = 0;
 	pr_err("%s", __func__);
+
+	/* Serialize concurrent callers (e.g. runtime_resume vs send_msg). */
+	mutex_lock(&spi_drv->wakeup_lock);
+	if (spi_drv->client_state == AWAKE) {
+		mutex_unlock(&spi_drv->wakeup_lock);
+		return;
+	}
+
 	ret = btspi_wakeup_client(spi_drv, NUM_OF_TRIALS_DURING_TRANS);
 	if (ret < 0 && (spi_drv->client_state == ASLEEP)) {
 		BTSPI_ERR(spi_drv, "%s:BtSpiError Failed to wakeup client\n",__func__);
+		mutex_unlock(&spi_drv->wakeup_lock);
 		return;
 	}
 	if (ret == 0) {
@@ -2349,6 +2386,7 @@ void btspi_wakeup_sequence(struct btspi_priv *spi_drv)
 			}
 		}
 	}
+	mutex_unlock(&spi_drv->wakeup_lock);
 }
 
 /**
@@ -2923,6 +2961,11 @@ static int btspi_create_workers(struct btspi_priv *spi_drv)
 	struct sched_param param = { .sched_priority = 80 };
 	int ret;
 
+	/* Re-init works to clear stale work->worker pointers from the
+	 * previous session; avoids WARN_ON in kthread_queue_work(). */
+	kthread_init_work(&spi_drv->send_msg, btspi_send_msg);
+	kthread_init_work(&spi_drv->bh_work, btspi_handle_work);
+
 	spi_drv->kwriter = kthread_create_worker(0, "kthread_btspi_writer");
 	if (IS_ERR(spi_drv->kwriter)) {
 		BTSPI_ERR(spi_drv, "%s failed to create writer worker thread", __func__);
@@ -3052,6 +3095,8 @@ static int btspi_open(struct inode *inode, struct file *filp)
          * BTSPI_GET_STALE_IRQ_RETRY_FAIL_CNT ioctl.
          */
         atomic_set(&spi_drv->stale_irq_retry_fail_flag, 0);
+        atomic_set(&spi_drv->write_err_code, 0);
+        atomic_set(&spi_drv->soc_err_code, BTSPI_ERR_NONE);
         BTSPI_DBG(spi_drv, "%s: nop_cmd_len=%u crf_retry_max=%u irq_seq reset stale_fail_flag cleared\n",
                   __func__, spi_drv->nop_cmd_len, spi_drv->crf_retry_max);
         if (!spi_drv->client_init) {
@@ -3281,7 +3326,13 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 	err_code = atomic_read(&spi_drv->write_err_code);
 	if ((ret != -ETIMEDOUT) && (err_code < 0)) {
 		ret = err_code;
-		BTSPI_ERR(spi_drv,"%s: Write Failure=%d\n",__func__, ret);
+		BTSPI_ERR(spi_drv, "%s: Write Failure=%d\n", __func__, ret);
+	}
+	if (ret != -ETIMEDOUT &&
+	    atomic_read(&spi_drv->soc_err_code) == BTSPI_ERR_SOC_WAKEUP_FAILED) {
+		ret = -ENODEV;
+		BTSPI_ERR(spi_drv, "%s: SOC wakeup failed, soc_err_code=%d\n",
+			  __func__, BTSPI_ERR_SOC_WAKEUP_FAILED);
 	}
 	if (data_buf) {
 		btspi_kfree(spi_drv, (void **)&data_buf);
@@ -3714,6 +3765,21 @@ static long btspi_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			}
 			break;
 		}
+		case BTSPI_GET_WRITE_ERR_CODE: {
+			u32 err = (u32)atomic_read(&spi_drv->soc_err_code);  /* btspi_err_code value */
+			if (copy_to_user((void __user *)(uintptr_t)arg,
+					 &err, sizeof(err))) {
+				BTSPI_ERR(spi_drv,
+					"%s: copy_to_user failed for soc_err_code\n",
+					__func__);
+				ret = -EFAULT;
+			} else {
+				BTSPI_ERR(spi_drv, "%s: soc_err_code=%u\n",
+					  __func__, err);
+				ret = 0;
+			}
+			break;
+		}
 		default:
 				pr_err("%s: Unknown IOCTL cmd (%x)\n", __func__, cmd);
 				break;
@@ -3831,6 +3897,7 @@ static void btspi_init_params(struct btspi_priv *spi_drv)
 	mutex_init(&spi_drv->irq_lock);
 	mutex_init(&spi_drv->mem_lock);
 	mutex_init(&spi_drv->sleep_lock);
+	mutex_init(&spi_drv->wakeup_lock);
 	mutex_init(&spi_drv->tx_lock);
 
 
@@ -3880,8 +3947,10 @@ static void btspi_init_params(struct btspi_priv *spi_drv)
         /* Initialize stale-IRQ retry success counter */
         atomic_set(&spi_drv->stale_irq_retry_success_cnt, 0);
 
-        /* Initialize stale-IRQ retry failure flag (0 = no failure yet) */
+	/* Initialize stale-IRQ retry failure flag (0 = no failure yet) */
         atomic_set(&spi_drv->stale_irq_retry_fail_flag, 0);
+	atomic_set(&spi_drv->write_err_code, 0);
+	atomic_set(&spi_drv->soc_err_code, BTSPI_ERR_NONE);
 
 	/* PM state machine: start suspended (pm_runtime_get_sync not yet called) */
 	spin_lock_init(&spi_drv->pm_state_lock);
@@ -4143,7 +4212,6 @@ static int btspi_runtime_resume(struct device *dev)
 #ifdef CONFIG_SLEEP
 	struct spi_device *spi = to_spi_device(dev);
 	struct btspi_priv *spi_drv = spi_get_drvdata(spi);
-	int ret = 0;
 
 	btspi_trace_log(dev, "runtime resume flush");
 	pr_err("%s\n", __func__);
@@ -4171,18 +4239,21 @@ static int btspi_runtime_resume(struct device *dev)
 	} else if (spi_drv->sleep_enabled == false) {
 		/* nothing to do */
 	} else {
-		BTSPI_ERR(spi_drv, "%s:BtSpiError Failed to wakeup client\n",__func__);
-		ret = -1;
+		/* Wakeup failed: log but do not return error. Returning non-zero
+		 * here sets RPM_ERROR and breaks all future pm_runtime_get_sync()
+		 * calls. TX path (btspi_send_msg) will retry and report -ENODEV
+		 * to the write() caller if the controller remains unresponsive.
+		 */
+		atomic_set(&spi_drv->soc_err_code, BTSPI_ERR_SOC_WAKEUP_FAILED);
+		BTSPI_ERR(spi_drv,
+			"%s:BtSpiError Failed to wakeup client, soc_err_code=%d TX path will retry\n",
+			__func__, BTSPI_ERR_SOC_WAKEUP_FAILED);
 	}
 
-	/* PM state machine: update final state based on wakeup result */
-	if (ret == 0)
-		btspi_set_pm_state(spi_drv, BTSPI_PM_ACTIVE);
-	else
-		btspi_set_pm_state(spi_drv, BTSPI_PM_SYSTEM_RESUMED); /* revert: wakeup failed */
-	BTSPI_ERR(spi_drv, "%s PID=%d ret=%d pm_usage=%d\n", __func__, current->pid, ret,
+	btspi_set_pm_state(spi_drv, BTSPI_PM_ACTIVE);
+	BTSPI_ERR(spi_drv, "%s PID=%d pm_usage=%d\n", __func__, current->pid,
 		  atomic_read(&spi_drv->dev->power.usage_count));
-	return ret;
+	return 0;
 #endif
 	return 0;
 }
