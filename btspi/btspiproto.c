@@ -1543,14 +1543,14 @@ static int btspi_reallocate_memory(struct btspi_priv *spi_drv)
 	
 	spi_drv->mem_mngr.tx_payload = btspi_kzalloc(spi_drv, tx_payload_len);
 	if (!spi_drv->mem_mngr.tx_payload) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiErrortx_payload failed\n",__func__);
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrortx_payload failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
 	}
 
 	spi_drv->mem_mngr.rx_payload = btspi_kzalloc(spi_drv, rx_payload_len);
 	if (!spi_drv->mem_mngr.rx_payload) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiErrorrx_payload failed\n",__func__);
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
 	}
@@ -1558,28 +1558,28 @@ static int btspi_reallocate_memory(struct btspi_priv *spi_drv)
 	// ToDo This can be reused with mem_mngr.rx_payload in SPI V2.
 	spi_drv->mem_mngr.rx_cmd_buf = btspi_kzalloc(spi_drv, rx_payload_len);
 	if (!spi_drv->mem_mngr.rx_cmd_buf) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiErrorrx_cmd_buf failed\n",__func__);
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
 	}
 
 	spi_drv->mem_mngr.single_byte_cmd_buf = btspi_kzalloc(spi_drv, notifier_size);
 	if (!spi_drv->mem_mngr.single_byte_cmd_buf) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiErrorsingle_byte_cmd_buf failed\n",__func__);
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrorsingle_byte_cmd_buf failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
 	}
 
 	spi_drv->mem_mngr.len_rx_buf = btspi_kzalloc(spi_drv, clen_read_len);
 	if (!spi_drv->mem_mngr.len_rx_buf) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiErrorlen_rx_byte failed\n",__func__);
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrorlen_rx_byte failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
 	}
 
 	spi_drv->mem_mngr.len_tx_buf = btspi_kzalloc(spi_drv, clen_read_len);
 	if (!spi_drv->mem_mngr.len_tx_buf) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiErrorlen_tx_byte failed\n",__func__);
+		BTSPI_ERR(spi_drv, "%s:SpiCnssErrorlen_tx_byte failed\n",__func__);
 		ret = -ENOMEM;
 		goto err;
 	}
@@ -1593,12 +1593,12 @@ err:
 static int btspi_validate_memory(struct btspi_priv *spi_drv)
 {
 	if (spi_drv->spi_protocol_ver == SPI_PROTOCOL_INVALID) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiError Invalid SPI protocol version\n", __func__);
+		BTSPI_ERR(spi_drv, "%s:SpiCnssError Invalid SPI protocol version\n", __func__);
 		return -EINVAL;
 	}
 
 	if (spi_drv->client.CBUF_SIZE == 0 || spi_drv->client.HBUF_SIZE == 0) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiError Invalid buffer sizes: CBUF_SIZE=%u HBUF_SIZE=%u\n",
+		BTSPI_ERR(spi_drv, "%s:SpiCnssError Invalid buffer sizes: CBUF_SIZE=%u HBUF_SIZE=%u\n",
 			__func__, spi_drv->client.CBUF_SIZE, spi_drv->client.HBUF_SIZE);
 		return -EINVAL;
 	}
@@ -1607,7 +1607,7 @@ static int btspi_validate_memory(struct btspi_priv *spi_drv)
 		if (!spi_drv->mem_mngr.tx_payload || !spi_drv->mem_mngr.rx_payload ||
 			!spi_drv->mem_mngr.rx_cmd_buf || !spi_drv->mem_mngr.single_byte_cmd_buf ||
 			!spi_drv->mem_mngr.len_rx_buf || !spi_drv->mem_mngr.len_tx_buf) {
-			BTSPI_ERR(spi_drv, "%s:BtSpiError Failed to allocate memory for V2\n", __func__);
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError Failed to allocate memory for V2\n", __func__);
 			return -ENOMEM;
 		}
 	} else {
@@ -1618,7 +1618,7 @@ static int btspi_validate_memory(struct btspi_priv *spi_drv)
 			!spi_drv->mem_mngr.notifier_two || !spi_drv->mem_mngr.register_tx_buf ||
 			!spi_drv->mem_mngr.register_rx_buf || !spi_drv->mem_mngr.clen_notifier_one ||
 			!spi_drv->mem_mngr.clen_notifier_two) {
-			BTSPI_ERR(spi_drv, "%s:BtSpiError Failed to allocate memory for V1\n", __func__);
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError Failed to allocate memory for V1\n", __func__);
 			return -ENOMEM;
 		}
 	}
@@ -1683,7 +1683,7 @@ static int btspi_read_v2_crf(struct btspi_priv *spi_drv)
 
 	if (clen > spi_drv->client.CBUF_SIZE || hlen > spi_drv->client.HBUF_SIZE) {
 		BTSPI_ERR(spi_drv,"%s: CLEN = %d, HLEN = %d , invalid clen/hlen got from SoC\n",__func__, clen, hlen);
-		pr_err("%s: BtSpiError invalid clen/hlen\n",__func__);
+		pr_err("%s: SpiCnssError invalid clen/hlen\n",__func__);
 		return -INVALID_CRF_TRIGGER_PANIC;
 	}
 	spi_drv->client.CBUF_LEN = clen;
@@ -1977,7 +1977,7 @@ static int btspi_read_context_info(struct btspi_priv *spi_drv, bool is_irq)
 				btspi_clear_irq(spi_drv);//if Peri waking up from sleep misses first clear irq
 				ret = btspi_read_len(spi_drv);
 				if (ret < 0) {
-					BTSPI_ERR(spi_drv, "%s:BtSpiError read len failed\n",__func__);
+					BTSPI_ERR(spi_drv, "%s:SpiCnssError read len failed\n",__func__);
 					mutex_unlock(&spi_drv->read_lock);
 					return ret;
 				}
@@ -2835,7 +2835,6 @@ static int btspi_open(struct inode *inode, struct file *filp)
 			(ret = btspi_validate_memory(spi_drv)) < 0) {
 			BTSPI_ERR(spi_drv, "%s:BtSpiError controller init failed\n", __func__);
 			btspi_kfree(spi_drv, (void **)&spi_drv->client_irq_buf);
-			disable_irq_wake(spi_drv->irq);
 			disable_irq(spi_drv->irq);
 			spi_drv->client_init = false;
 			btspi_free_allocated_memory(spi_drv);
@@ -2952,7 +2951,7 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 #ifdef CONFIG_SLEEP
 				ret = pm_runtime_get_sync(spi_drv->dev);
 				if (ret < 0) {
-					BTSPI_ERR(spi_drv, "%s:BtSpiError Err pm get sync, with err = %d\n",__func__,ret);
+					BTSPI_ERR(spi_drv, "%s:SpiCnssError Err pm get sync, with err = %d\n",__func__,ret);
 					pm_runtime_put_noidle(spi_drv->dev);
 					pm_runtime_set_suspended(spi_drv->dev);
 					return ret;
@@ -2961,13 +2960,13 @@ static ssize_t btspi_write(struct file *filp, const char __user *buf, size_t len
 		btspi_send_byte_cmd(spi_drv, PROTOCOL_SWITCH_CMD_BYTE);
 		if (wait_event_interruptible_timeout(spi_drv->sync_wait,
 			!spi_drv->context_sync_ongoing, msecs_to_jiffies(XFER_PROT_VER_CHANGE)) <= 0) {
-			BTSPI_ERR(spi_drv, "%s:BtSpiError err timeout for sync_wait\n",__func__);
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError err timeout for sync_wait\n",__func__);
 			return -ETIMEDOUT;
 		}
 
 		ret = btspi_validate_memory(spi_drv);
 		if (ret < 0) {
-			BTSPI_ERR(spi_drv, "%s:BtSpiError memory validation failed after context sync, err=%d\n",
+			BTSPI_ERR(spi_drv, "%s:SpiCnssError memory validation failed after context sync, err=%d\n",
 				__func__, ret);
 			return ret;
 		}
@@ -3603,7 +3602,7 @@ static int btspi_probe(struct spi_device *spi)
 	ret = btspi_configure_isr(spi_drv);
 	if (ret < 0) {
 		BTSPI_ERR(spi_drv, "IRQ request failed %d\n", ret);
-		goto err_free_drv;
+		goto probe_err;
 	}
 	/*
 	 * Mark the device as wakeup-capable so the PM core allows
@@ -3620,7 +3619,7 @@ static int btspi_probe(struct spi_device *spi)
 	
 	ret = btspi_create_chrdev(spi_drv);
 	if (ret) {
-		goto err_disable_wakeup;
+		goto probe_err;
 	}
 
 #ifdef CONFIG_AGGRESSIVE_SLEEP
@@ -3629,7 +3628,7 @@ static int btspi_probe(struct spi_device *spi)
 			BTSPI_ERR(spi_drv, "%s:BtSpiError falied to alloc spi sleep workqueue", __func__);
 			destroy_workqueue(spi_drv->sleep_wq);
 			ret = -ENOMEM;
-			goto err_disable_wakeup;
+			goto probe_err;
 	}
 
 	INIT_WORK(&spi_drv->sleep_work, btspi_handle_sleep);
@@ -3655,9 +3654,7 @@ static int btspi_probe(struct spi_device *spi)
 	}
 	return ret;
 
-err_disable_wakeup:
-	device_init_wakeup(dev, false);
-err_free_drv:
+probe_err:
 	kfree(spi_drv);
 	return ret;
 
