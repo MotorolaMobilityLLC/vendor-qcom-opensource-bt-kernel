@@ -2971,26 +2971,6 @@ static int btspi_open(struct inode *inode, struct file *filp)
 		spi_drv->sleep_enabled = false;
 #ifdef CONFIG_SLEEP
 		/*
-		 * Recover from stale PM state before calling pm_runtime_get_sync():
-		 * - If PM was disabled (-EINVAL): re-enable with autosuspend settings.
-		 * - If RPM_ERROR state (-EPERM): clear via pm_runtime_set_active().
-		 * Safe at open time since btspi_runtime_resume() returns 0 when usr_cnt==0.
-		 */
-		if (!pm_runtime_enabled(spi_drv->dev)) {
-			BTSPI_ERR(spi_drv,
-				"%s: runtime PM disabled at open, re-enabling\n",
-				__func__);
-			pm_runtime_enable(spi_drv->dev);
-			pm_runtime_set_autosuspend_delay(spi_drv->dev, SPI_AUTOSUSPEND_DELAY);
-			pm_runtime_use_autosuspend(spi_drv->dev);
-		}
-		if (pm_runtime_status_suspended(spi_drv->dev)) {
-			BTSPI_ERR(spi_drv,
-				"%s: device suspended at open, calling pm_runtime_set_active\n",
-				__func__);
-			pm_runtime_set_active(spi_drv->dev);
-		}
-		/*
 		 * Ensure the SPI bus is active before sending any commands to
 		 * the controller.  Without this, the bus may still be runtime-
 		 * suspended (pm_state = RUNTIME_SUSPENDED at probe time) and
@@ -3410,9 +3390,6 @@ static int btspi_release(struct inode *inode, struct file *filp)
 			"%s: pm_runtime_get_sync failed: %d, skipping wakeup\n",
 			__func__, ret);
 		pm_runtime_put_noidle(spi_drv->dev);
-		/* Clear RPM_ERROR state set by failed btspi_runtime_resume() so
-		 * the next btspi_open() can call pm_runtime_get_sync() successfully. */
-		pm_runtime_set_active(spi_drv->dev);
 		goto skip_wakeup;
 	}
 	/* If not PM ACTIVE yet, wait up to BTSPI_PM_ACTIVE_WAIT_MS. */
