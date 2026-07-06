@@ -1854,8 +1854,7 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 				return ret;
 			}
 
-			if ((ret >= 0) && spi_drv->state_transition &&
-				gpio_get_value(spi_drv->gpio)) {
+			if ((ret >= 0) && gpio_get_value(spi_drv->gpio)) {
 				SPI_CNSS_ERR(spi_drv,"%s: IRQ failed to clear after wakeup, retrying",__func__);
 				spi_cnss_clear_irq(spi_drv);//if Peri waking up from sleep misses first clear irq
 				ret = spi_cnss_read_len(spi_drv);
@@ -2345,6 +2344,15 @@ static int spi_cnss_controller_init(struct spi_cnss_priv *spi_drv)
 	spi_stub_driver_reg_cb(notification_to_schedule_wq);
 #else
 	enable_irq(spi_drv->irq);
+	/*
+	 * Mark this IRQ as a wakeup source so the MSM GIC does not mask it
+	 * during system suspend (deep sleep).  Without this, the UWB controller
+	 * asserting the IRQ line while MSM is in deep sleep is silently ignored
+	 * until the next unrelated wakeup event, causing 1-5 second delays in
+	 * spi_cnss_irq() being called.  enable_irq_wake() tells the kernel to
+	 * keep this IRQ unmasked in the GIC wakeup domain so it can wake the system.
+	 */
+	enable_irq_wake(spi_drv->irq);
 
 	if (gpio_get_value(spi_drv->gpio)) {
 		SPI_CNSS_ERR(spi_drv, "%s: irq gpio is high which should not suppose to be high",
@@ -2880,17 +2888,9 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		 * Equivalent to BT's BTSPI_SET_NOP_LEN ioctl (0xBC03).
 		 * Value is passed in data_len field of spi_usr_request.
 		 */
-		u32 new_len = user_req->data_len;
-		if (new_len >= 1 && new_len <= 99) {
-			spi_drv->nop_cmd_len = new_len;
-			SPI_CNSS_DBG(spi_drv, "%s: nop_cmd_len set to %u\n",
-				     __func__, new_len);
-		} else {
-			SPI_CNSS_ERR(spi_drv,
-				"%s: invalid nop_cmd_len %u (must be 1-99)\n",
-				__func__, new_len);
-			return -EINVAL;
-		}
+		spi_drv->nop_cmd_len = user_req->data_len;
+		SPI_CNSS_DBG(spi_drv, "%s: nop_cmd_len set to %u\n",
+			__func__, user_req->data_len);
 		ret = len;
 		goto end;
 	} else if (user_req->cmd == SET_CRF_RETRY) {
@@ -2899,10 +2899,21 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		 * Equivalent to BT's BTSPI_SET_CRF_RETRY ioctl (0xBC04).
 		 * Value is passed in data_len field of spi_usr_request.
 		 */
-		u32 new_retry = user_req->data_len;
-		spi_drv->crf_retry_max = new_retry;
+		spi_drv->crf_retry_max = user_req->data_len;
 		SPI_CNSS_DBG(spi_drv, "%s: crf_retry_max set to %u\n",
-			     __func__, new_retry);
+			     __func__, user_req->data_len);
+		ret = len;
+		goto end;
+	} else if (user_req->cmd == SET_MAX_FREQ) {
+		/*
+		 * Runtime-tunable SPI clock frequency.
+		 * Equivalent to BT's BTSPI_SET_MAX_FREQ ioctl (0xBC05).
+		 * Value is passed in data_len field of spi_usr_request, in Hz.
+		 * A value of 0 means keep the current driver default.
+		 */
+		spi_drv->spi_max_freq = (u32)user_req->data_len * 1000000;
+		SPI_CNSS_DBG(spi_drv, "%s: spi_max_freq set to %u Hz\n",
+			__func__, spi_drv->spi_max_freq);
 		ret = len;
 		goto end;
 	} else {
@@ -3145,6 +3156,11 @@ static int spi_cnss_release(struct inode *inode, struct file *filp)
 				SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Failed to wakeup client\n",__func__);
 			}
 		}
+		/*
+		 * Remove wakeup capability before disabling the IRQ.
+		 * Paired with enable_irq_wake() in spi_cnss_open().
+		 */
+		disable_irq_wake(spi_drv->irq);
 		disable_irq(spi_drv->irq);
 		/*
 		 * For SPI V1 only: clear CLEN so the controller does not
@@ -3325,6 +3341,12 @@ static int spi_cnss_probe(struct spi_device *spi)
 		dev_err(dev, "IRQ request failed %d\n", ret);
 		return ret;
 	}
+	/*
+	 * Mark the device as wakeup-capable so the PM core allows
+	 * enable_irq_wake() to succeed and registers the IRQ with the
+	 * wakeup domain of the GIC.
+	 */
+	device_init_wakeup(dev, true);
 
 	if (of_property_read_u32(node , "spi-max-freq",
 					&spi_drv->spi_max_freq)) {
@@ -3490,6 +3512,10 @@ static void spi_cnss_remove(struct spi_device *spi)
 
 	spi_drv = spi_get_drvdata(spi);
 	SPI_CNSS_DBG(spi_drv, "%s PID =%d\n", __func__, current->pid);
+
+	/* Undo device_init_wakeup() set in spi_cnss_probe() */
+	device_init_wakeup(spi_drv->dev, false);
+
 	mutex_lock(&spi_drv->mem_lock);
 	if (spi_cnss_mem_base) {
 		vfree(spi_cnss_mem_base);
