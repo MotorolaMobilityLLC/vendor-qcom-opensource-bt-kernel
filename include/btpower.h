@@ -272,6 +272,8 @@ static inline char *ConvertRegisterModeToString(int reg_mode)
 static inline char *ConvertErrorCodeToString(int error_code)
 {
     switch (error_code) {
+    case 0:
+        return "No SPI Transport Error";
     case -ENOMEM:
         return "Out of memory";
     case -EIO:
