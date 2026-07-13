@@ -1915,8 +1915,6 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 #endif
 		if (ret < 0) {
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError context info read failed\n",__func__);
-			spi_cnss_kfree(spi_drv, (void **)&txbuf);
-			spi_cnss_kfree(spi_drv, (void **)&rxbuf);
 			spi_drv->ipc_log_enable = false;
 			return ret;
 		}
