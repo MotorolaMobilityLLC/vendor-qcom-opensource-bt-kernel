@@ -16,12 +16,11 @@ ifeq ($(BT_DLKM_ENABLE),  true)
 LOCAL_PATH := $(call my-dir)
 
 # Build/Package only in case of supported target
-ifeq ($(call is-board-platform-in-list, taro kalama pineapple blair bengal lahaina sun parrot canoe chora malabar hamoa seraph hamoa_la art), true)
-
+ifeq ($(call is-board-platform-in-list, taro kalama pineapple blair bengal lahaina sun parrot canoe chora malabar hamoa seraph hamoa_la art mahua), true)
 BT_SELECT := CONFIG_MSM_BT_POWER=m
 BT_SELECT += CONFIG_I2C_RTC6226_QCA=m
 
-ifneq ($(call is-board-platform-in-list, parrot canoe chora hamoa hamoa_la art), true)
+ifneq ($(call is-board-platform-in-list, parrot canoe chora hamoa hamoa_la art mahua), true)
 BT_SELECT += CONFIG_FMD_ENABLE=y
 endif
 

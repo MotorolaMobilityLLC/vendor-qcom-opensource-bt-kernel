@@ -11,7 +11,8 @@ targets = [
     "hamoa",
     "art16k",
     "hamoa_la",
-    "lahaina"
+    "lahaina",
+    "glymur",
 ]
 
 la_variants = [
@@ -45,7 +46,8 @@ vm_target_bases = [
     "art",
     "hamoa",
     "hamoa_la",
-    "lahaina"
+    "lahaina",
+    "glymur",
 ]
 
 vm_targets = ["{}-{}".format(t, vt) for t in vm_target_bases for vt in vm_types]

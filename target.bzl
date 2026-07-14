@@ -238,3 +238,16 @@ def define_pebble_le():
             "CONFIG_SWR_DLKM_AVAILABLE",
         ]
     )
+
+def define_mahua():
+    define_bt_modules(
+        target = "glymur",
+        modules = [
+            "btpower",
+            "bt_fm_slim",
+        ],
+        config_options = [
+            "CONFIG_MSM_BT_POWER",
+            "CONFIG_BTFM_SLIM",
+        ]
+    )
