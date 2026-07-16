@@ -61,6 +61,8 @@
 #define DUMMY_CYCLE               5
 #define REG_READ_DUMMY_CYCLE      2
 #define CONTEXT_BUF_SIZE          1050
+/* Maximum valid HBUF_SIZE / CBUF_SIZE reported by the controller (8 KB) */
+#define BTSPI_MAX_BUF_SIZE        (8 * 1024)
 #define WRITE_SIZE                (CMD_SIZE + ADDR_BYTES + PROTO_BYTE)
 #define NOTIFIER_WRITE_SIZE       9
 #define FREAD_TX_SIZE             (5 + DUMMY_CYCLE)//1 byte opcode + 4 byte addr + 4 byte dummy cycles
@@ -146,6 +148,13 @@ static int btspi_alloc_count;
  * Returns 0 on success, -EFAULT if copy_to_user fails.
  */
 #define BTSPI_GET_STALE_IRQ_RETRY_FAIL_CNT 0xBC05
+/*
+ * BTSPI_GET_WRITE_ERR_CODE: read the last btspi_err_code set by the driver.
+ * arg = pointer to u32 in user space; the driver writes the enum value.
+ * Returns 0 on success, -EFAULT if copy_to_user fails.
+ * The code is cleared back to BTSPI_ERR_NONE on each btspi_open().
+ */
+#define BTSPI_GET_WRITE_ERR_CODE 0xBC06
 #define MAX_NUM_PAGES 15
 #define BTSPI_LOG_DBG_MSG(print, dev, x...) do { \
 if (print) { \
@@ -202,6 +211,16 @@ enum sleep_state {
 	CLIENT_WAKEUP,
 	AWAKE,
 	RESET,
+};
+
+/*
+ * btspi_err_code: driver-specific error codes.
+ * Positive values; queryable from user space via BTSPI_GET_WRITE_ERR_CODE ioctl.
+ * BTSPI_ERR_NONE (0) means no error.
+ */
+enum btspi_err_code {
+	BTSPI_ERR_NONE              = 0,
+	BTSPI_ERR_SOC_WAKEUP_FAILED = 1,
 };
 
 /*
@@ -338,6 +357,10 @@ struct btspi_user {
  * @readq: wait queue for rx data
  * @queue_lock: mutex lock for tx list
  * @xfer_lock: mutex lock for spi transfer
+ * @xfer1_desc_lock: mutex protecting spi_xfer1/spi_msg1 descriptor setup
+ *                    (tx_buf/rx_buf/len writes) across its shared callers,
+ *                    so one caller's btspi_reinit_xfer()+field writes can't
+ *                    interleave with another's while the transfer is set up.
  * @usr_req: user request struct
  * @sync_wait: completion for user request
  * @bh_work: work to queue for bh ISR
@@ -383,9 +406,11 @@ struct btspi_priv {
 	//wait_queue_head_t readwq;
 	struct mutex queue_lock;
 	struct mutex xfer_lock;
+	struct mutex xfer1_desc_lock;
 	struct mutex read_lock;
 	struct mutex irq_lock;
 	struct mutex sleep_lock;
+	struct mutex wakeup_lock;
 	struct mutex tx_lock;
 	struct spi_usr_request usr_req;
 	struct wait_queue_head sync_wait;
@@ -418,6 +443,10 @@ struct btspi_priv {
 	void *ipc;
 	bool sleep_enabled;
 	atomic_t write_err_code;
+	/* SOC wakeup error code (btspi_err_code); queryable via BTSPI_GET_WRITE_ERR_CODE ioctl.
+	 * Set to BTSPI_ERR_SOC_WAKEUP_FAILED when the controller fails to wake.
+	 * Cleared to BTSPI_ERR_NONE on each btspi_open(). */
+	atomic_t soc_err_code;
 	bool add_header;
 	bool read_context_buffer;
 	bool context_sync_ongoing;
