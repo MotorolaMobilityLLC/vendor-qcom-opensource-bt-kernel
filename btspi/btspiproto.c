@@ -1239,17 +1239,29 @@ loop_back:
 			BTSPI_ERR(spi_drv, "%s:BtSpiError invalid data\n",__func__);
 			spi_drv->read_pending = false;
 		}
-	}else {
+	} else {
 		BTSPI_ERR(spi_drv, "%s:BtSpiError No active client, bailing\n",__func__);
 		/*
-		 * If we have active users but read == 0, it means all users are backpressured (FIFO full).
-		 * In this case, keep read_pending = true so we don't spam context reads in BH.
-		 * If truly no users (usr_cnt == 0), then we drop data and clear read_pending.
+		 * If we have active users but read == 0, it means all users are backpressured
+		 * (all FIFOs full). Keep spi_drv->read_pending = true so the BH does not spam
+		 * context reads. If truly no users (usr_cnt == 0), drop data and clear it.
+		 *
+		 * Also set per-user read_pending for every active user whose FIFO is full.
+		 * Without this, btspi_read() never calls queue_work() to schedule the recovery
+		 * read: it only checks usr->read_pending (not spi_drv->read_pending), so the
+		 * SoC data stays stuck in CBUF and spi_drv->read_pending is never cleared,
+		 * causing the BH to skip all subsequent context reads indefinitely.
 		 */
-		if (spi_drv->usr_cnt > 0)
+		if (spi_drv->usr_cnt > 0) {
 			spi_drv->read_pending = true;
-		else
+			for (i = 0; i < MAX_DEV; i++) {
+				if (spi_drv->user[i].is_active &&
+				    spi_drv->user[i].fifo_full)
+					spi_drv->user[i].read_pending = true;
+			}
+		} else {
 			spi_drv->read_pending = false;
+		}
 	}
 	BTSPI_DBG(spi_drv,"%s: return\n",__func__);
 	return ret;
@@ -1280,7 +1292,14 @@ static void btspi_handle_read(struct work_struct *work)
 		if (ret < 0)
 			BTSPI_ERR(spi_drv, "%s:BtSpiError failed\n", __func__);
 	} else {
-		BTSPI_DBG(spi_drv, "%s: CBUF LEN cleared, ignore\n", __func__);
+		/*
+		 * CBUF_LEN is 0: the SoC has no data to read. Clear spi_drv->read_pending
+		 * so the BH is not stuck skipping context reads indefinitely. Without this,
+		 * if the SoC clears its buffer between the FIFO-full event and this recovery
+		 * handler running, read_pending stays true and the BH never processes new IRQs.
+		 */
+		BTSPI_DBG(spi_drv, "%s: CBUF LEN cleared, clearing read_pending\n", __func__);
+		spi_drv->read_pending = false;
 	}
 	mutex_unlock(&spi_drv->read_lock);
 #ifdef CONFIG_AGGRESSIVE_SLEEP
@@ -3300,23 +3319,25 @@ static ssize_t btspi_read(struct file *filp, char __user *buf, size_t count, lof
 
 	mutex_unlock(&spi_drv->state_lock);
 
-	if (usr->fifo_full == true) {
+	if (usr->fifo_full && kfifo_len(&usr->user_fifo) < MAX_CLIENT_PKTS) {
+		usr->fifo_full = false;
+		if (usr->read_pending) {
+			usr->read_pending = false;
 #ifdef CONFIG_SLEEP
 			status = pm_runtime_get_sync(spi_drv->dev);
 			if (status < 0) {
-				BTSPI_ERR(spi_drv, "%s:BtSpiError Err pm get sync, with err = %d\n",__func__,status);
+				BTSPI_ERR(spi_drv, "%s:BtSpiError pm get sync err=%d\n", __func__, status);
 				pm_runtime_put_noidle(spi_drv->dev);
 				pm_runtime_set_suspended(spi_drv->dev);
 				return status;
 			}
 #endif
-			BTSPI_DBG(spi_drv, "%s: read pending\n",__func__);
-			usr->read_pending = false;
 			queue_work(spi_drv->kreader, &spi_drv->read_msg);
 #ifdef CONFIG_SLEEP
 			pm_runtime_mark_last_busy(spi_drv->dev);
 			pm_runtime_put_autosuspend(spi_drv->dev);
 #endif
+		}
 	}
 	return ret;
 }

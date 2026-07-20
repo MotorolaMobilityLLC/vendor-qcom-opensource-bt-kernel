@@ -478,6 +478,7 @@ static void bt_power_vote(struct work_struct *work);
 void fmd_set_sdam_bit(unsigned char arg);
 void fmd_reboot_on_usb_detection(unsigned char arg);
 void fmd_write_stop_counter(unsigned char arg);
+void fmd_set_cont_after_pon(unsigned char arg);
 void bt_power_get_transport(struct device *pdev);
 
 static struct {
@@ -2056,6 +2057,8 @@ static int bt_power_probe(struct platform_device *pdev)
 			pwr_data->nvmem_cell_fmd_set;
 		pwr_data->nvmem_cell_fmd_cnt2_stop =
 			pwr_data->nvmem_cell_fmd_set;
+		pwr_data->nvmem_cell_fmd_cont_after_pon =
+			pwr_data->nvmem_cell_fmd_set;
 	} else {
 		pr_info("%s: Got fmd_set nvmem-cells\n", __func__);
 /* Get fmd_chg_pon NVMEM Cell Handler */
@@ -2081,6 +2084,17 @@ static int bt_power_probe(struct platform_device *pdev)
 		fmd_set_sdam_bit((unsigned char)POWER_DISABLE);
 		fmd_reboot_on_usb_detection((unsigned char)0);
 		fmd_write_stop_counter((unsigned char)0);
+
+/* Get fmd_cont_after_pon NVMEM Cell Handler */
+		pwr_data->nvmem_cell_fmd_cont_after_pon =
+			devm_nvmem_cell_get(devi, "fmd_cont_after_pon");
+		if (IS_ERR(pwr_data->nvmem_cell_fmd_cont_after_pon)) {
+			rc = PTR_ERR(pwr_data->nvmem_cell_fmd_cont_after_pon);
+			pr_err("%s: Failed to get fmd_cont_after_pon nvmem-cells %d\n",
+				__func__, rc);
+		} else {
+			pr_info("%s: Got fmd_cont_after_pon nvmem-cells\n", __func__);
+		}
 
 	}
 	pr_info("%s: FMD nvmem-cells read completed\n", __func__);
@@ -2985,6 +2999,51 @@ void fmd_write_stop_counter(unsigned char arg)
 	kfree(buf);
 }
 
+void fmd_set_cont_after_pon(unsigned char arg)
+{
+	int rc = 0;
+	u8 *buf;
+	size_t len;
+	struct device *devi = &pwr_data->pdev->dev;
+
+	if (IS_ERR(pwr_data->nvmem_cell_fmd_cont_after_pon)) {
+		pr_err("%s: 'fmd_cont_after_pon' cell is not available to configure\n",
+			__func__);
+		return;
+	}
+
+	rc = nvmem_cell_write(pwr_data->nvmem_cell_fmd_cont_after_pon,
+						&arg,
+						sizeof(arg));
+	if (rc < 0) {
+		pr_err("%s: Write fmd_cont_after_pon for FMD operation Failed %d\n",
+			__func__, rc);
+		return;
+	}
+
+	buf = nvmem_cell_read(pwr_data->nvmem_cell_fmd_cont_after_pon, &len);
+	if (IS_ERR(buf)) {
+		dev_err(devi, "Failed to read fmd_cont_after_pon: %ld\n",
+			PTR_ERR(buf));
+		pr_err("%s: Failed to read fmd_cont_after_pon = %d\n",
+			__func__, buf[0]);
+		kfree(buf);
+		return;
+	}
+
+	if (buf[0] == arg) {
+		dev_info(devi, "Successfully configured the fmd_cont_after_pon\n");
+		pr_info("%s: Successfully configured (fmd_cont_after_pon: %u)\n",
+			__func__, buf[0]);
+	} else {
+		dev_err(devi, "Failed to configure fmd_cont_after_pon: %ld\n",
+			PTR_ERR(buf));
+		pr_err("%s: Failed to configure fmd_cont_after_pon = %u\n",
+			__func__, buf[0]);
+	}
+	kfree(buf);
+}
+
 static int perform_fmd_operation(void)
 {
 	int ret = 0;
@@ -3028,6 +3087,11 @@ static int perform_fmd_operation(void)
 			pr_info("%s: ENABLE_FMD\n", __func__);
 
 			fmd_set_sdam_bit((unsigned char)POWER_ENABLE);
+
+			if (fmdStruct.cont_after_pon != -1)
+				fmd_set_cont_after_pon((unsigned char)fmdStruct.cont_after_pon);
+			else
+				pr_err("%s: fmd_cont_after_pon is not configured\n", __func__);
 
 			if (fmdStruct.rebootStatus != -1)
 				fmd_reboot_on_usb_detection((unsigned char)fmdStruct.rebootStatus);
@@ -3156,11 +3220,11 @@ static int uwb_kernel_panic(unsigned long arg) {
 		ret = -EFAULT;
 	}
 
-	pr_err("%s: UWB kernel panic SourceSubsystem:%s, PrimaryReason:%s, SecondaryReason:%s, TransportErrCode:%s\n",
+	pr_err("%s: UWB kernel panic SourceSubsystem:%s, PrimaryReason:%s, SecondaryReason:%s, SpiTransportErrCode:%s\n",
 		__func__, CrashInfo.SubsystemString, CrashInfo.PrimaryReason,
 		CrashInfo.SecondaryReason, ConvertErrorCodeToString(CrashInfo.TransportErrCode));
 
-	panic("%s: UWB kernel panic SourceSubsystem:%s, PrimaryReason:%s, SecondaryReason:%s, TransportErrCode:%s\n",
+	panic("%s: UWB kernel panic SourceSubsystem:%s, PrimaryReason:%s, SecondaryReason:%s, SpiTransportErrCode:%s\n",
 		__func__, CrashInfo.SubsystemString, CrashInfo.PrimaryReason,
 		CrashInfo.SecondaryReason, ConvertErrorCodeToString(CrashInfo.TransportErrCode));
 	return ret;
@@ -3423,6 +3487,82 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		}
 		break;
 
+	/* Batch DT property query — N properties in one ioctl crossing */
+	case BT_CMD_GET_DT_PROPERTIES: {
+		struct bt_dt_property_batch *batch;
+		uint32_t i;
+
+		pr_err("%s: BT_CMD_GET_DT_PROPERTIES triggered\n", __func__);
+
+		batch = kzalloc(sizeof(*batch), GFP_KERNEL);
+		if (!batch) {
+			pr_err("%s: failed to alloc batch\n", __func__);
+			ret = -ENOMEM;
+			break;
+		}
+		if (copy_from_user(batch, (void __user *)arg, sizeof(*batch))) {
+			pr_err("%s: copy from user failed\n", __func__);
+			kfree(batch);
+			ret = -EFAULT;
+			break;
+		}
+		if (batch->count == 0 || batch->count > BT_DT_PROP_BATCH_MAX) {
+			pr_err("%s: invalid count %u\n", __func__, batch->count);
+			kfree(batch);
+			ret = -EINVAL;
+			break;
+		}
+		if (!pwr_data->pdev->dev.of_node) {
+			pr_err("%s: of_node is NULL\n", __func__);
+			kfree(batch);
+			ret = -ENODEV;
+			break;
+		}
+		for (i = 0; i < batch->count; i++) {
+			struct bt_dt_property *bt_prop = &batch->props[i];
+			struct property *prop_node;
+			int dt_prop_data_len;
+			char prop_name[BT_DT_PROP_NAME_MAX_LEN];
+
+			memset(bt_prop->data, 0, sizeof(bt_prop->data));
+			bt_prop->length = 0;
+			bt_prop->status = BT_DT_PROP_NOT_FOUND;
+
+			bt_prop->name[BT_DT_PROP_NAME_MAX_LEN - 1] = '\0';
+			/* validate: must start with "qcom,bt-" and contain only safe chars */
+			if (strncmp(bt_prop->name, "qcom,bt-", 8) != 0 ||
+			    bt_prop->name[8] == '\0' ||
+			    strpbrk(bt_prop->name + 8, "/ \t\n") != NULL) {
+				pr_err("%s: batch[%u] '%s' not permitted\n",
+					__func__, i, bt_prop->name);
+				bt_prop->status = BT_DT_PROP_INVALID_NAME;
+				continue;
+			}
+			/* copy name to local variable — pass only clean minimal string */
+			strscpy(prop_name, bt_prop->name, sizeof(prop_name));
+			prop_node = of_find_property(pwr_data->pdev->dev.of_node,
+						     prop_name, NULL);
+			if (!prop_node) {
+				pr_err("%s: batch[%u] %s not found in DT\n",
+					__func__, i, prop_name);
+				/* status stays 1 (not found) */
+				continue;
+			}
+			dt_prop_data_len = min_t(int, prop_node->length,
+					 BT_DT_PROP_DATA_MAX_LEN);
+			bt_prop->length = dt_prop_data_len;
+			memcpy(bt_prop->data, prop_node->value, dt_prop_data_len);
+			bt_prop->status = BT_DT_PROP_FOUND;
+			pr_info("%s: batch[%u] %s length=%u\n",
+				__func__, i, prop_name, bt_prop->length);
+		}
+		if (copy_to_user((void __user *)arg, batch, sizeof(*batch))) {
+			pr_err("%s: copy to user failed\n", __func__);
+			ret = -EFAULT;
+		}
+		kfree(batch);
+		break;
+	}
 	default:
 		return -ENOIOCTLCMD;
 	}
