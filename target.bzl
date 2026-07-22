@@ -228,8 +228,13 @@ def define_pebble_le():
         target = "pebble-le",
         modules = [
             "btpower",
+            "btfmcodec",
+            "bt_fm_swr",
         ],
         config_options = [
             "CONFIG_MSM_BT_POWER",
+            "CONFIG_BTFM_CODEC",
+            "CONFIG_BTFM_SWR",
+            "CONFIG_SWR_DLKM_AVAILABLE",
         ]
     )
