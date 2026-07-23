@@ -204,7 +204,18 @@ void btspi_notify_data_avail(struct btspi_user *usr)
 	BTSPI_DBG(spi_drv,"%s\n",__func__);
 	atomic_inc(&usr->rx_avail);
 	BTSPI_DBG(spi_drv,"%s: rx_avail incremented\n",__func__);
-	wake_up_interruptible(&usr->readwq);
+	/*
+	 * Use wake_up() instead of wake_up_interruptible() for readwq so that
+	 * processes blocked in TASK_UNINTERRUPTIBLE state (e.g. waiting for
+	 * state_lock inside btspi_read()) are also woken when new RX data
+	 * arrives.  wake_up_interruptible() silently skips TASK_UNINTERRUPTIBLE
+	 * waiters, causing a missed wakeup: the process leaves readq when
+	 * wait_event_interruptible() returns, then blocks on state_lock in
+	 * TASK_UNINTERRUPTIBLE before it can re-register on readwq via poll().
+	 * The next btspi_notify_data_avail() fires while nobody is on either
+	 * queue, so the wake_up is lost and userspace never collects the packet.
+	 */
+	wake_up(&usr->readwq);
 	wake_up(&usr->readq);
 }
 
