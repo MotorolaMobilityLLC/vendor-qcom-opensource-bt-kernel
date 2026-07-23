@@ -3618,6 +3618,10 @@ skip_wakeup:
 			// Wait for 100 msec after sending reset cmd byte.
 			msleep(100);
 		}
+		/* Allow suspend during teardown regardless of session sleep state;
+		 * client_state=RESET ensures __btspi_suspend_common returns 0. */
+		spi_drv->sleep_enabled = true;
+		spi_drv->client_state = RESET;
 		ret = pm_runtime_suspend(spi_drv->dev);
 		BTSPI_DBG(spi_drv, "%s: pm_runtime_suspend status = %d\n",__func__,ret);
 #endif
