@@ -4289,29 +4289,18 @@ static int btspi_suspend(struct device *dev)
 			BTSPI_ERR(spi_drv, "%s runtime suspend failed\n", __func__);
 	}
 	if (ret == 0) {
-		/*
-		 * CRITICAL FIX: Prevent resume_wait completion races
-		 * Ensure that completion is only reinitialized if the flag is not set
-		 */
-		if (atomic_read(&spi_drv->check_resume_wait) == FALSE)
-			reinit_completion(&spi_drv->resume_wait);
-		/*
-		 * CRITICAL FIX: Add memory barrier for check_resume_wait
-		 * Ensure completion is reinitialized before setting the flag
-		 */
-		smp_wmb(); /* Ensure completion reinit is complete */
-		atomic_set(&spi_drv->check_resume_wait, TRUE);
-		smp_wmb(); /* Ensure check_resume_wait is visible across CPUs */
-
-		/*
-		 * CRITICAL FIX: Wait for in-flight IRQs to complete before suspending.
-		 * This prevents a race where an IRQ arrives after we've decided to
-		 * sleep but before the system is fully suspended, leading to a livelock.
-		 */
-		if (wait_for_completion_interruptible_timeout(&spi_drv->resume_wait,
-							msecs_to_jiffies(100)) > 0) {
-			BTSPI_INFO(spi_drv, "%s: Woken up by IRQ, aborting suspend\n", __func__);
+		/* Abort suspend if BH already queued (IRQ arrived before suspend decision) */
+		smp_rmb();
+		if (atomic_read(&spi_drv->bh_pending)) {
+			BTSPI_INFO(spi_drv, "%s: BH pending, aborting suspend\n", __func__);
 			ret = -EBUSY;
+		} else {
+			/* Set flag so BH waits for btspi_resume() before doing SPI work */
+			if (atomic_read(&spi_drv->check_resume_wait) == FALSE)
+				reinit_completion(&spi_drv->resume_wait);
+			smp_wmb();
+			atomic_set(&spi_drv->check_resume_wait, TRUE);
+			smp_wmb();
 		}
 	}
 	mutex_unlock(&spi_drv->irq_lock);
