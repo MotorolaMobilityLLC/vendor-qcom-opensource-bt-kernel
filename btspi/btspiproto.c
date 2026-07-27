@@ -648,7 +648,7 @@ static int prepare_notifiers(struct btspi_priv *spi_drv,
  static int btspi_build_transfer_v2(struct btspi_priv *spi_drv,
 			u8* tx_buf, u8* rx_buf, int payload_len, int len, bool update_hlen) {
 	struct spi_transfer *xfer;
-	u8 ret;
+	int ret;
 
 	BTSPI_DBG(spi_drv,"%s\n",__func__);
 	mutex_lock(&spi_drv->tx_lock);
@@ -873,7 +873,9 @@ static int btspi_prepare_xfer(struct btspi_priv *spi_drv,
 static int btspi_clear_clen(struct btspi_priv *spi_drv)
 {
 	struct spi_transfer xfer[2] = {};
-	u8 *txbuf,*txbuf1, ret,offset = 0;
+	int ret;
+	u8 *txbuf, *txbuf1;
+	u8 offset = 0;
 	u32 addr, val = HOST_IRQ;
 	u8 cmd = SPI_WRITE_OPCODE;
 	BTSPI_DBG(spi_drv,"%s\n",__func__);
@@ -995,7 +997,8 @@ static int btspi_send_byte_cmd(struct btspi_priv *spi_drv, int cmd)
 static int btspi_read_len(struct btspi_priv *spi_drv)
 {
 	struct spi_transfer *xfer;
-	u8 ret, index;
+	int ret;
+	u8 index;
 	u32 addr;
 	BTSPI_DBG(spi_drv,"%s\n",__func__);
 	u8 *clen_rx_buf, *clen_tx_buf;
@@ -1058,7 +1061,7 @@ err:
 static int btspi_clear_irq(struct btspi_priv *spi_drv)
 {
 	struct spi_transfer *xfer;
-	u8 ret;
+	int ret;
 	u32 addr;
 	bool local_alloc = false;
 	BTSPI_DBG(spi_drv,"%s\n",__func__);
@@ -1795,7 +1798,8 @@ static int btspi_validate_memory(struct btspi_priv *spi_drv)
 static int btspi_read_v2_crf(struct btspi_priv *spi_drv)
 {
 	struct spi_transfer *xfer;
-	u8 ret, *clen_rx_buf, *clen_tx_buf, index;
+	int ret;
+	u8 *clen_rx_buf, *clen_tx_buf, index;
 	u32 addr,clen, hlen;
 
 	BTSPI_DBG(spi_drv, "%s\n", __func__);
@@ -2464,31 +2468,42 @@ static int btspi_pm_runtime_get_sync_with_retry(struct btspi_priv *spi_drv)
 	int ret;
 	int retry_count = 0;
 	unsigned long timeout = jiffies + msecs_to_jiffies(500); /* 500ms total timeout */
-	
+
 	do {
 		ret = pm_runtime_get_sync(spi_drv->dev);
-		
+
 		if (ret >= 0) {
 			break; /* Success */
 		}
+
+		if (ret == -EINVAL && time_before(jiffies, timeout)) {
+			BTSPI_ERR(spi_drv, "%s: PM error state (retry %d), clearing\n",
+				  __func__, retry_count + 1);
+			pm_runtime_set_active(spi_drv->dev);
+			retry_count++;
+			if (retry_count >= 2)
+				break;
+			continue;
+ 		}
+
 		if (ret == -EACCES && time_before(jiffies, timeout)) {
 			/* System in suspend/resume transition, exponential backoff */
 			int delay = min(10 << retry_count, 50); /* 10, 20, 40, 50ms max */
-			BTSPI_DBG(spi_drv, "%s: PM transition, retry %d after %dms\n", 
+			BTSPI_DBG(spi_drv, "%s: PM transition, retry %d after %dms\n",
 				  __func__, retry_count + 1, delay);
 			msleep(delay);
 			retry_count++;
 		} else {
-			/* Timeout or other error */
+			/* Timeout or unrecoverable error */
 			break;
 		}
 	} while (time_before(jiffies, timeout));
-	
+
 	if (ret < 0) {
-		BTSPI_ERR(spi_drv, "%s:BtSpiError pm_runtime_get_sync failed %d after %d retries\n", 
+		BTSPI_ERR(spi_drv, "%s:BtSpiError pm_runtime_get_sync failed %d after %d retries\n",
 			  __func__, ret, retry_count);
 	}
-	
+
 	return ret;
 }
 #endif
@@ -4213,6 +4228,11 @@ static int btspi_runtime_suspend(struct device *dev)
 		btspi_set_pm_state(spi_drv, BTSPI_PM_RUNTIME_SUSPENDED);
 	else
 		btspi_set_pm_state(spi_drv, BTSPI_PM_ACTIVE);
+
+	if (ret != 0 && ret != -EBUSY && ret != -EAGAIN) {
+		BTSPI_DBG(spi_drv, "%s: ret=%d mapped to -EBUSY\n", __func__, ret);
+		ret = -EBUSY;
+	}
 
 	BTSPI_ERR(spi_drv, "%s PID=%d ret=%d pm_usage=%d\n", __func__, current->pid, ret,
 		  atomic_read(&spi_drv->dev->power.usage_count));
