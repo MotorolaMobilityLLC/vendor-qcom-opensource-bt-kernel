@@ -3618,6 +3618,10 @@ skip_wakeup:
 			// Wait for 100 msec after sending reset cmd byte.
 			msleep(100);
 		}
+		/* Allow suspend during teardown regardless of session sleep state;
+		 * client_state=RESET ensures __btspi_suspend_common returns 0. */
+		spi_drv->sleep_enabled = true;
+		spi_drv->client_state = RESET;
 		ret = pm_runtime_suspend(spi_drv->dev);
 		BTSPI_DBG(spi_drv, "%s: pm_runtime_suspend status = %d\n",__func__,ret);
 #endif
@@ -4385,6 +4389,17 @@ static int btspi_resume(struct device *dev)
 	 * success, or revert back to SYSTEM_RESUMED on failure.
 	 */
 	btspi_set_pm_state(spi_drv, BTSPI_PM_SYSTEM_RESUMED);
+
+	/*
+	 * If device was not runtime-suspended before system suspend
+	 * (usage_count > 0), the PM framework won't call btspi_runtime_resume
+	 * automatically. Call it directly to complete SYSTEM_RESUMED -> ACTIVE.
+	 */
+	if (!pm_runtime_status_suspended(spi_drv->dev)) {
+		BTSPI_ERR(spi_drv, "%s: not runtime-suspended, calling btspi_runtime_resume directly\n",
+			  __func__);
+		return btspi_runtime_resume(dev);
+	}
 #endif
 	BTSPI_DBG(spi_drv, "%s PID=%d pm_usage=%d\n", __func__, current->pid,
 		  atomic_read(&spi_drv->dev->power.usage_count));
