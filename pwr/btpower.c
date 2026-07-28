@@ -38,6 +38,8 @@
 #include <linux/pinctrl/machine.h>
 #include <linux/pinctrl/pinctrl.h>
 #include <linux/version.h>
+#include <linux/sched.h>
+#include <linux/sched/task.h>
 #include "btpower.h"
 #ifdef CONFIG_FMD_ENABLE
 #include "cnss_utils.h"
@@ -2242,6 +2244,28 @@ static int bt_power_remove(struct platform_device *pdev)
 	if (pwr_data->is_multi_tech_soc_dt)
 		destroy_workqueue(pwr_data->workq);
 	destroy_workqueue(pwr_data->pwr_vote_wq);
+
+	{
+		mutex_lock(&bt_client_task_lock);
+
+		/* Release any BT task reference still pinned before freeing pwr_data */
+		if (pwr_data->reftask_bt)
+			put_task_struct(pwr_data->reftask_bt);
+
+		pwr_data->reftask_bt = NULL;
+		mutex_unlock(&bt_client_task_lock);
+	}
+
+	{
+		mutex_lock(&uwb_client_task_lock);
+		/* Release any UWB task reference still pinned before freeing pwr_data */
+		if (pwr_data->reftask_uwb)
+			put_task_struct(pwr_data->reftask_uwb);
+
+		pwr_data->reftask_uwb = NULL;
+		mutex_unlock(&uwb_client_task_lock);
+	}
+
 	kfree(pwr_data);
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 10, 0)
 	return 0;
@@ -2563,12 +2587,36 @@ static int client_state_notified(int SubSystemType)
 static void btpower_register_client(int client, int cmd)
 {
 	if (cmd == REG_BT_PID) {
+		mutex_lock(&bt_client_task_lock);
+
+		/* Drop stale reference if re-registering without an intervening release */
+		if (pwr_data->reftask_bt)
+			put_task_struct(pwr_data->reftask_bt);
+
 		pwr_data->reftask_bt = get_current()->group_leader;
+
+		/* Pin the task_struct so it can't be freed while we hold this pointer */
+		get_task_struct(pwr_data->reftask_bt);
+
+		mutex_unlock(&bt_client_task_lock);
+
 		pr_info("%s: Registering BT Service(PID-%d) with Power driver\n",
 			__func__, get_current()->group_leader->pid);
 		return;
 	} else if (cmd == REG_UWB_PID) {
-		pwr_data->reftask_uwb =  get_current()->group_leader;
+		mutex_lock(&uwb_client_task_lock);
+
+		/* Drop stale reference if re-registering without an intervening release */
+		if (pwr_data->reftask_uwb)
+			put_task_struct(pwr_data->reftask_uwb);
+
+		pwr_data->reftask_uwb = get_current()->group_leader;
+		/* Pin the task_struct so it can't be freed while we hold this pointer */
+
+		get_task_struct(pwr_data->reftask_uwb);
+
+		mutex_unlock(&uwb_client_task_lock);
+
 		pr_info("%s: Registering UWB Service(PID-%d) with Power driver\n",
 			__func__, get_current()->group_leader->pid);
 		return;
@@ -3300,6 +3348,60 @@ int bt_oobs_handler(enum btpower_obs_param clk_cntrl)
 }
 #endif
 
+static const char *btpower_cmd_to_str(unsigned int cmd)
+{
+	switch (cmd) {
+#ifdef CONFIG_MSM_BT_OOBS
+	case BT_CMD_OBS_VOTE_CLOCK:
+		return "BT_CMD_OBS_VOTE_CLOCK";
+#endif
+	case BT_CMD_SLIM_TEST:
+		return "BT_CMD_SLIM_TEST";
+	case BT_CMD_GET_PWR_STATE:
+		return "BT_CMD_GET_PWR_STATE";
+	case BT_CMD_PWR_CTRL:
+		return "BT_CMD_PWR_CTRL";
+	case UWB_CMD_PWR_CTRL:
+		return "UWB_CMD_PWR_CTRL";
+	case BT_CMD_FMD_OPERATION:
+		return "BT_CMD_FMD_OPERATION";
+	case BT_CMD_REGISTRATION:
+		return "BT_CMD_REGISTRATION";
+	case UWB_CMD_REGISTRATION:
+		return "UWB_CMD_REGISTRATION";
+	case BT_CMD_ACCESS_CTRL:
+		return "BT_CMD_ACCESS_CTRL";
+	case UWB_CMD_ACCESS_CTRL:
+		return "UWB_CMD_ACCESS_CTRL";
+	case BT_CMD_CHIPSET_VERS:
+		return "BT_CMD_CHIPSET_VERS";
+	case BT_CMD_GET_CHIPSET_ID:
+		return "BT_CMD_GET_CHIPSET_ID";
+	case BT_CMD_CHECK_SW_CTRL:
+		return "BT_CMD_CHECK_SW_CTRL";
+	case BT_CMD_GETVAL_POWER_SRCS:
+		return "BT_CMD_GETVAL_POWER_SRCS";
+	case BT_CMD_SET_IPA_TCS_INFO:
+		return "BT_CMD_SET_IPA_TCS_INFO";
+	case BT_CMD_KERNEL_PANIC:
+		return "BT_CMD_KERNEL_PANIC";
+	case UWB_CMD_KERNEL_PANIC:
+		return "UWB_CMD_KERNEL_PANIC";
+	case BT_CMD_XMEM_ENABLED:
+		return "BT_CMD_XMEM_ENABLED";
+	case BT_CMD_GET_DT_PROPERTIES:
+		return "BT_CMD_GET_DT_PROPERTIES";
+	case BT_GET_TRANSPORT_TYPE:
+		return "BT_GET_TRANSPORT_TYPE";
+	case UWB_GET_SSR_STATE:
+		return "UWB_GET_SSR_STATE";
+	case BT_STORE_SSR_DUMPS:
+		return "BT_STORE_SSR_DUMPS";
+	default:
+		return "UNKNOWN_CMD";
+	}
+}
+
 static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	int ret = 0;
@@ -3309,6 +3411,17 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (!pwr_data || !probe_finished) {
 		pr_err("%s: BTPower Probing Pending.Try Again\n", __func__);
 		return -EAGAIN;
+	}
+
+    pr_info("%s: Executing IOCTL command '%s' \n", __func__, btpower_cmd_to_str(cmd));
+
+	if (cmd != BT_CMD_GET_CHIPSET_ID) {
+		const char *comm = current->comm;
+		if ((strcmp(comm, "bt_hal") != 0) && (strcmp(comm, "uwb_hal") != 0)) {
+			pr_err("%s: Unauthorized access attempt by client: %s for CMD: %s (0x%x) - Operation not permitted\n",
+				__func__, comm, btpower_cmd_to_str(cmd), cmd);
+			return -EPERM;
+		}
 	}
 
 	switch (cmd) {
@@ -3335,7 +3448,6 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	}
 	case BT_CMD_FMD_OPERATION: {
-		pr_info("%s: BT_CMD_FMD_OPERATION\n", __func__);
 		if (copy_from_user(&fmdStruct, (char *)arg, sizeof(fmdStruct))) {
 			pr_err("%s: copy to user failed\n", __func__);
 			ret = -EFAULT;
@@ -3376,7 +3488,6 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	case BT_CMD_CHECK_SW_CTRL:
 		/*  Check  if  SW_CTRL  is  asserted  */
-		pr_info("BT_CMD_CHECK_SW_CTRL\n");
 		if (pwr_data->bt_gpio_sw_ctrl > 0) {
 			power_src.bt_state[BT_SW_CTRL_GPIO] =
 				DEFAULT_INVALID_VALUE;
@@ -3401,7 +3512,6 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		}
 		break;
 	case BT_CMD_GETVAL_POWER_SRCS:
-		pr_info("BT_CMD_GETVAL_POWER_SRCS\n");
 		log_power_src_val();
 		if (copy_to_user((void __user *)arg, &power_src, sizeof(power_src))) {
 			pr_err("%s: copy to user failed\n", __func__);
@@ -3409,20 +3519,12 @@ static long bt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		}
 		break;
 	case BT_CMD_SET_IPA_TCS_INFO:
-		pr_info("%s: BT_CMD_SET_IPA_TCS_INFO\n", __func__);
 		btpower_enable_ipa_vreg(pwr_data);
 		break;
 	case BT_CMD_KERNEL_PANIC:
-
-		pr_err("%s: BT_CMD_KERNEL_PANIC\n", __func__);
-
 		ret = bt_kernel_panic((char *)arg);
-
 		break;
 	case UWB_CMD_KERNEL_PANIC:
-
-		pr_err("%s: UWB_CMD_KERNEL_PANIC\n", __func__);
-
 		ret = uwb_kernel_panic(arg);
 		break;
 	case UWB_GET_SSR_STATE:
@@ -3625,6 +3727,8 @@ static int bt_pwr_release(struct inode *inode, struct file *file)
 
 		/* Unregister BT client under lock to synchronize with signal handler */
 		mutex_lock(&bt_client_task_lock);
+		/* Drop the reference pinned at registration time */
+		put_task_struct(pwr_data->reftask_bt);
 		pwr_data->reftask_bt = NULL;
 		mutex_unlock(&bt_client_task_lock);
 
@@ -3633,6 +3737,8 @@ static int bt_pwr_release(struct inode *inode, struct file *file)
 
 		/* Unregister UWB client under lock to synchronize with signal handler */
 		mutex_lock(&uwb_client_task_lock);
+		/* Drop the reference pinned at registration time */
+		put_task_struct(pwr_data->reftask_uwb);
 		pwr_data->reftask_uwb = NULL;
 		mutex_unlock(&uwb_client_task_lock);
 
