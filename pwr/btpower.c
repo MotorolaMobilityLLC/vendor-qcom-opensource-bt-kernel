@@ -2929,9 +2929,8 @@ void fmd_set_sdam_bit(unsigned char arg)
 	if (IS_ERR(buf)) {
 		dev_err(devi, "Failed to read fmd_set: %ld\n",
 			PTR_ERR(buf));
-		pr_err("%s: Failed to read SDAM BIT (fmd_set = %d)\n",
-			__func__, buf[0]);
-		kfree(buf);
+		pr_err("%s: Failed to read SDAM BIT (fmd_set), rc=%ld\n",
+			__func__, PTR_ERR(buf));
 		return;
 	}
 
@@ -2940,8 +2939,8 @@ void fmd_set_sdam_bit(unsigned char arg)
 		pr_info("%s: Successfully configured SDAM BIT (fmd_set: %u)\n",
 			__func__, buf[0]);
 	} else {
-		dev_err(devi, "Failed to configure fmd_set: %ld\n",
-			PTR_ERR(buf));
+		dev_err(devi, "Failed to configure fmd_set: expected %u, got %u\n",
+			arg, buf[0]);
 		pr_err("%s: Failed to configure SDAM BIT (fmd_set = %u)\n",
 			__func__, buf[0]);
 	}
@@ -2974,9 +2973,8 @@ void fmd_reboot_on_usb_detection(unsigned char arg)
 	if (IS_ERR(buf)) {
 		dev_err(devi, "Failed to read fmd_chg_pon: %ld\n",
 			PTR_ERR(buf));
-		pr_err("%s: Failed to read fmd_chg_pon = %d\n",
-			__func__, buf[0]);
-		kfree(buf);
+		pr_err("%s: Failed to read fmd_chg_pon, rc=%ld\n",
+			__func__, PTR_ERR(buf));
 		return;
 	}
 
@@ -2985,8 +2983,8 @@ void fmd_reboot_on_usb_detection(unsigned char arg)
 		pr_info("%s: Successfully configured (fmd_chg_pon: %u)\n",
 			__func__, buf[0]);
 	} else {
-		dev_err(devi, "Failed to configure fmd_chg_pon: %ld\n",
-			PTR_ERR(buf));
+		dev_err(devi, "Failed to configure fmd_chg_pon: expected %u, got %u\n",
+			arg, buf[0]);
 		pr_err("%s: Failed to configure fmd_chg_pon = %u\n",
 			__func__, buf[0]);
 	}
@@ -3019,9 +3017,8 @@ void fmd_write_stop_counter(unsigned char arg)
 	if (IS_ERR(buf)) {
 		dev_err(devi, "Failed to read fmd_cnt2_stop: %ld\n",
 			PTR_ERR(buf));
-		pr_err("%s: Failed to read fmd_cnt2_stop = %d\n",
-			__func__, buf[0]);
-		kfree(buf);
+		pr_err("%s: Failed to read fmd_cnt2_stop, rc=%ld\n",
+			__func__, PTR_ERR(buf));
 		return;
 	}
 
@@ -3030,8 +3027,8 @@ void fmd_write_stop_counter(unsigned char arg)
 		pr_info("%s: Successfully configured (fmd_cnt2_stop: %u)\n",
 			__func__, buf[0]);
 	} else {
-		dev_err(devi, "Failed to configure fmd_cnt2_stop: %ld\n",
-			PTR_ERR(buf));
+		dev_err(devi, "Failed to configure fmd_cnt2_stop: expected %u, got %u\n",
+			arg, buf[0]);
 		pr_err("%s: Failed to configure fmd_cnt2_stop = %u\n",
 			__func__, buf[0]);
 	}
@@ -3064,9 +3061,8 @@ void fmd_set_cont_after_pon(unsigned char arg)
 	if (IS_ERR(buf)) {
 		dev_err(devi, "Failed to read fmd_cont_after_pon: %ld\n",
 			PTR_ERR(buf));
-		pr_err("%s: Failed to read fmd_cont_after_pon = %d\n",
-			__func__, buf[0]);
-		kfree(buf);
+		pr_err("%s: Failed to read fmd_cont_after_pon, rc=%ld\n",
+			__func__, PTR_ERR(buf));
 		return;
 	}
 
@@ -3075,8 +3071,8 @@ void fmd_set_cont_after_pon(unsigned char arg)
 		pr_info("%s: Successfully configured (fmd_cont_after_pon: %u)\n",
 			__func__, buf[0]);
 	} else {
-		dev_err(devi, "Failed to configure fmd_cont_after_pon: %ld\n",
-			PTR_ERR(buf));
+		dev_err(devi, "Failed to configure fmd_cont_after_pon: expected %u, got %u\n",
+			arg, buf[0]);
 		pr_err("%s: Failed to configure fmd_cont_after_pon = %u\n",
 			__func__, buf[0]);
 	}
