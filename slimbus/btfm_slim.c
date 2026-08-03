@@ -253,6 +253,7 @@ int btfm_slim_disable_ch(struct btfmslim *btfmslim, struct btfmslim_ch *ch,
 		chipset_ver == QCA_HAMILTON_SOC_ID_0100 ||
 		chipset_ver == QCA_HAMILTON_SOC_ID_0101 ||
 		chipset_ver == QCA_HAMILTON_SOC_ID_0200 ||
+		chipset_ver == QCA_HAMILTON_SOC_ID_0202 ||
 		chipset_ver == QCA_APACHE_SOC_ID_0100 ||
 		chipset_ver == QCA_APACHE_SOC_ID_0110 ||
 		chipset_ver == QCA_APACHE_SOC_ID_0121 ||
@@ -396,7 +397,8 @@ int btfm_slim_hw_init(struct btfmslim *btfmslim)
 		slim_ifd->laddr = 0x0;
 	} else if (chipset_ver == QCA_HAMILTON_SOC_ID_0100 ||
 		chipset_ver ==  QCA_HAMILTON_SOC_ID_0101 ||
-		chipset_ver ==  QCA_HAMILTON_SOC_ID_0200) {
+		chipset_ver ==  QCA_HAMILTON_SOC_ID_0200 ||
+		chipset_ver ==  QCA_HAMILTON_SOC_ID_0202) {
 		BTFMSLIM_INFO("chipset is Hamliton, overwriting EA");
 		slim->is_laddr_valid = false;
 		slim->e_addr.manf_id = SLIM_MANF_ID_QCOM;
