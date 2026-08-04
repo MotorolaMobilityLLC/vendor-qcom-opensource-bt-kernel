@@ -3075,6 +3075,13 @@ static ssize_t spi_cnss_read(struct file *filp, char __user *buf, size_t count, 
 		cp.flow_id = tmp_pkt.flow_id;
 		SPI_CNSS_DBG(spi_drv,"%s: data_len = %d, proto_ind= %x, endpoint= %d, flow_id= %d spi cnss ipc= %d\n",
 					__func__, cp.data_len, cp.proto_ind, cp.end_point, cp.flow_id, spi_drv->ipc_log_enable);
+		if (cp.reserved[1] > 0 && cp.data_len > cp.reserved[1]) {
+			SPI_CNSS_ERR(spi_drv,"%s: data_len %u exceeds user buffer %u, dropping packet\n",
+					__func__, cp.data_len, cp.reserved[1]);
+			spi_cnss_delete_packet(spi_drv, tmp_pkt.data_buf, usr);
+			mutex_unlock(&spi_drv->read_lock);
+			return -EMSGSIZE;
+		}
 		ret = copy_to_user(buf, &cp, sizeof(struct spi_client_request));
 		if (ret) {
 			SPI_CNSS_ERR(spi_drv,"%s: copy to user cp failed\n",__func__);
