@@ -40,6 +40,8 @@
 #include <linux/version.h>
 #include <linux/sched.h>
 #include <linux/sched/task.h>
+#include <linux/ktime.h>
+#include <linux/sched/signal.h>
 #include "btpower.h"
 #ifdef CONFIG_FMD_ENABLE
 #include "cnss_utils.h"
@@ -2876,6 +2878,8 @@ static int schedule_client_voting(enum plt_pwr_state request)
 	int *status;
 	int ret = 0;
 	uint32_t req = (uint32_t)request;
+	ktime_t deadline;
+	s64 remaining_ms;
 
 	if (!probe_finished)
 		return -ENODEV;
@@ -2896,16 +2900,46 @@ static int schedule_client_voting(enum plt_pwr_state request)
 	skb_queue_tail(&pwr_data->rxq, skb);
 	queue_work(pwr_data->pwr_vote_wq, &pwr_data->wq_pwr_voting);
 	mutex_unlock(&pwr_data->pwr_mtx);
-	ret = wait_event_interruptible_timeout(*rsp_wait_q, (*status) != PWR_WAITING_RSP,
+
+	deadline = ktime_add_ms(ktime_get(), BTPOWER_CONFIG_MAX_TIMEOUT);
+
+	ret = wait_event_interruptible_timeout(*rsp_wait_q,
+					       (*status) != PWR_WAITING_RSP,
 					       msecs_to_jiffies(BTPOWER_CONFIG_MAX_TIMEOUT));
-	pr_info("%s: %d", __func__, *status);
-	if (ret == 0) {
+	if (ret > 0) {
+		ret = *status;
+	} else if (ret == 0) {
 		pr_err("%s: failed to vote %d due to timeout", __func__, request);
 		ret = -ETIMEDOUT;
 	} else {
-		ret = *status;
+		/* Signal interrupted the wait. Abort on SIGKILL (fatal);
+		 * for any other signal re-wait non-interruptibly for remaining time. */
+		if (fatal_signal_pending(current)) {
+			pr_err("%s: fatal signal pending for request %d, aborting",
+			       __func__, request);
+			ret = -EINTR;
+		} else {
+			remaining_ms = ktime_to_ms(ktime_sub(deadline, ktime_get()));
+			pr_warn("%s: signal interrupted wait for request %d, re-waiting %lldms",
+				__func__, request, remaining_ms);
+			if (remaining_ms > 0) {
+				ret = wait_event_timeout(*rsp_wait_q,
+							 (*status) != PWR_WAITING_RSP,
+							 msecs_to_jiffies(remaining_ms));
+			} else {
+			        ret = 0; // No time left, treat as immediate timeout
+			}
+		        if (ret > 0) {
+			        ret = *status;
+			} else {
+				pr_err("%s: failed to vote %d due to timeout",
+					       __func__, request);
+				ret = -ETIMEDOUT;
+			}
+		}
 	}
 
+	pr_info("%s: request %d completed with status %d", __func__, request, ret);
 	return ret;
 }
 

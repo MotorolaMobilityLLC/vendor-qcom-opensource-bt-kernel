@@ -144,7 +144,7 @@ enum plt_pwr_state {
 };
 
 enum {
-	PWR_WAITING_RSP = -2,
+	PWR_WAITING_RSP = -0x1000, /* sentinel: waiting for response, outside valid errno range */
 	PWR_RSP_RECV = 0,
 	PWR_FAIL_RSP_RECV = -1,
 	PWR_CLIENT_KILLED,
