@@ -1734,6 +1734,20 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 			int crf_retry;
 			u32 seq_before = 0;
 
+			/*
+			 * Unconditional trace of the IRQ sequence count on every
+			 * entry into the V2 retry path, independent of which retry
+			 * branch below ends up firing. Grep this single line to see
+			 * exactly how many IRQs arrived and when, instead of piecing
+			 * it together from the conditional stale/new-IRQ messages.
+			 * is_irq is always true here (guarded by the outer "if
+			 * (is_irq && ...)"), so it is not logged - it would add no
+			 * information.
+			 */
+			SPI_CNSS_ERR(spi_drv, "%s: entry irq_seq=%u gpio=%d\n",
+				__func__, atomic_read(&spi_drv->irq_seq),
+				gpio_get_value(spi_drv->gpio));
+
 			for (crf_retry = 0; crf_retry <= (int)spi_drv->crf_retry_max; crf_retry++) {
 				if (crf_retry > 0)
 					SPI_CNSS_ERR(spi_drv,
