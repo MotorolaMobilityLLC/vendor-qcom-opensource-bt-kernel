@@ -1515,6 +1515,7 @@ static void btspi_send_msg(struct kthread_work *work)
 			return;
 		}
 		BTSPI_ERR(spi_drv, "%s: wakeup retry succeeded\n", __func__);
+		atomic_set(&spi_drv->soc_err_code, BTSPI_ERR_NONE);
 	}
 #endif
 
