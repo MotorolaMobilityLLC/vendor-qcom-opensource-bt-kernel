@@ -2721,7 +2721,13 @@ static int btpower_access_ctrl(enum plt_pwr_state request)
 	} else if (request == BT_RELEASE_ACCESS && grant_state == BT_HAS_GRANT) {
 		if (grant_pending == UWB_WAITING_FOR_GRANT) {
 			if (!pwr_data->reftask_uwb) {
+				/*
+				 * The waiting UWB client is also gone --
+				 * there is no one to hand the grant to.
+				 * Must still release BT's own grant.
+				 */
 				pr_err("%s: UWB service got killed\n", 	__func__);
+				btpower_set_grant_state(NO_GRANT_FOR_ANY_SS);
 			} else {
 				send_signal_to_subsystem(UWB, SIGIO_SOC_ACCESS_SIGNAL|(ACCESS_GRANTED + 1));
 				btpower_set_grant_state(UWB_HAS_GRANT);
@@ -2736,8 +2742,22 @@ static int btpower_access_ctrl(enum plt_pwr_state request)
 		}
 	} else if (request == UWB_RELEASE_ACCESS && grant_state == UWB_HAS_GRANT) {
 		if (grant_pending == BT_WAITING_FOR_GRANT) {
-			if (!pwr_data->reftask_uwb) {
+			/*
+			 * This must check reftask_bt (the client we are
+			 * about to signal/hand the grant to), not
+			 * reftask_uwb (the client that is releasing --
+			 * trivially still non-NULL since UWB itself is
+			 * running this call). The mirror BT_RELEASE_ACCESS
+			 * branch above already checks the correct field.
+			 */
+			if (!pwr_data->reftask_bt) {
+				/*
+				 * The waiting BT client is also gone --
+				 * there is no one to hand the grant to.
+				 * Must still release UWB's own grant.
+				 */
 				pr_err("%s: BT service got killed\n", 	__func__);
+				btpower_set_grant_state(NO_GRANT_FOR_ANY_SS);
 			} else {
 				send_signal_to_subsystem(BLUETOOTH, SIGIO_SOC_ACCESS_SIGNAL|(ACCESS_GRANTED+1));
 				btpower_set_grant_state(BT_HAS_GRANT);
@@ -3628,6 +3648,16 @@ static int bt_pwr_release(struct inode *inode, struct file *file)
 		pwr_data->reftask_bt = NULL;
 		mutex_unlock(&bt_client_task_lock);
 
+		/*
+		 * Client crashed/closed without releasing the Grant State
+		 * Machine's access (a real BT_RELEASE_ACCESS ioctl never
+		 * arrived). If this client is still holding the grant,
+		 * release it now so a waiting UWB request (or a future
+		 * one) is not denied forever.
+		 */
+		if (btpower_get_grant_state() == BT_HAS_GRANT)
+			btpower_access_ctrl(BT_RELEASE_ACCESS);
+
 	} else if  (pwr_data->reftask_uwb && (current->group_leader == pwr_data->reftask_uwb)) {
 		pr_info("%s: UWB client (PID-%d) released device\n", __func__, current->tgid);
 
@@ -3635,6 +3665,11 @@ static int bt_pwr_release(struct inode *inode, struct file *file)
 		mutex_lock(&uwb_client_task_lock);
 		pwr_data->reftask_uwb = NULL;
 		mutex_unlock(&uwb_client_task_lock);
+
+		/* Mirror of the BT branch above: release a stuck grant on
+		 * client crash so a waiting BT request is not denied forever. */
+		if (btpower_get_grant_state() == UWB_HAS_GRANT)
+			btpower_access_ctrl(UWB_RELEASE_ACCESS);
 
 	} else {
 		/*
