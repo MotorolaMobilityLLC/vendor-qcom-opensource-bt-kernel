@@ -2365,7 +2365,19 @@ void btspi_wakeup_sequence(struct btspi_priv *spi_drv)
 		 * controller has data waiting.  Read it now so the controller
 		 * is not blocked waiting for the host to drain its buffer.
 		 * This mirrors the read logic in btspi_handle_work().
+		 *
+		 * IMPORTANT: Acquire read_lock BEFORE checking CBUF_LEN to close
+		 * the TOCTOU race with btspi_handle_work. Both paths read the CRF
+		 * (setting CBUF_LEN) and then check CBUF_LEN > 0 before calling
+		 * __btspi_read_msg. Without the lock around the check, both can
+		 * see CBUF_LEN > 0 and both call __btspi_read_msg for the same
+		 * data. The second call issues a zero-length SPI read (CBUF_LEN
+		 * was already cleared to 0 by the first call) and re-enqueues the
+		 * stale rx_payload content. If the first buffer was freed by the
+		 * reader in the meantime, the allocator may return the same address,
+		 * producing a double-free and duplicate packet delivery.
 		 */
+		mutex_lock(&spi_drv->read_lock);
 		if (spi_drv->client.CBUF_LEN > 0 && !spi_drv->read_pending) {
 			if (!spi_drv->usr_cnt) {
 				BTSPI_ERR(spi_drv,
@@ -2376,15 +2388,14 @@ void btspi_wakeup_sequence(struct btspi_priv *spi_drv)
 				BTSPI_ERR(spi_drv,
 					"%s: CBUF_LEN=%u non-zero after wakeup, reading data\n",
 					__func__, spi_drv->client.CBUF_LEN);
-				mutex_lock(&spi_drv->read_lock);
 				ret = __btspi_read_msg(spi_drv);
 				if (ret < 0)
 					BTSPI_ERR(spi_drv,
 						"%s: __btspi_read_msg failed ret=%d\n",
 						__func__, ret);
-				mutex_unlock(&spi_drv->read_lock);
 			}
 		}
+		mutex_unlock(&spi_drv->read_lock);
 	}
 	mutex_unlock(&spi_drv->wakeup_lock);
 }
@@ -2666,9 +2677,22 @@ process_critical:
 			/* Release irq_lock before calling __btspi_read_msg to maintain consistent lock ordering */
 			mutex_unlock(&spi_drv->irq_lock);
 			mutex_lock(&spi_drv->read_lock);
-			ret = __btspi_read_msg(spi_drv);
-			if (ret < 0)
-				BTSPI_ERR(spi_drv, "%s: __btspi_read_msg failed\n", __func__);
+			/*
+			 * Re-check CBUF_LEN under read_lock to close the TOCTOU race
+			 * with btspi_wakeup_sequence. Both paths check CBUF_LEN > 0
+			 * before acquiring read_lock; without this second check the
+			 * wakeup path can win the lock after btspi_handle_work already
+			 * consumed the data (CBUF_LEN == 0), causing __btspi_read_msg
+			 * to issue a zero-length SPI read and re-enqueue stale
+			 * rx_payload content. If the first buffer was freed in the
+			 * meantime the allocator may return the same address, producing
+			 * a double-free and duplicate packet delivery.
+			 */
+			if (spi_drv->client.CBUF_LEN > 0 && !spi_drv->read_pending) {
+				ret = __btspi_read_msg(spi_drv);
+				if (ret < 0)
+					BTSPI_ERR(spi_drv, "%s: __btspi_read_msg failed\n", __func__);
+			}
 			mutex_unlock(&spi_drv->read_lock);
 			mutex_lock(&spi_drv->irq_lock);
 		}
