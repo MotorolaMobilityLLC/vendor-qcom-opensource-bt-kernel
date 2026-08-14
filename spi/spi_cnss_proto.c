@@ -197,15 +197,22 @@ static void spi_cnss_delete_packet(struct spi_cnss_priv *spi_drv, u8* buf, struc
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Err pm get sync, with err = %d\n",__func__,status);
 			pm_runtime_put_noidle(spi_drv->dev);
 			pm_runtime_set_suspended(spi_drv->dev);
-			//return status;
 		}
 #endif
 		SPI_CNSS_DBG(spi_drv, "%s: read pending\n",__func__);
 		usr->read_pending = false;
 		kthread_queue_work(spi_drv->kreader, &spi_drv->read_msg);
 #ifdef CONFIG_SLEEP
-		pm_runtime_mark_last_busy(spi_drv->dev);
-		pm_runtime_put_autosuspend(spi_drv->dev);
+		/*
+		 * Only put back the reference we actually got above.  On
+		 * get_sync() failure the get was already rebalanced with
+		 * pm_runtime_put_noidle(), so putting again here would be an
+		 * extra put with no matching get and underflow usage_count.
+		 */
+		if (status >= 0) {
+			pm_runtime_mark_last_busy(spi_drv->dev);
+			pm_runtime_put_autosuspend(spi_drv->dev);
+		}
 #endif
 	}
 
@@ -2914,35 +2921,41 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		 * Runtime-tunable NOP buffer length.  Valid range: [1, 99].
 		 * Equivalent to BT's BTSPI_SET_NOP_LEN ioctl (0xBC03).
 		 * Value is passed in data_len field of spi_usr_request.
+		 *
+		 * Returns directly (not via "end:") since this command never
+		 * touches the SPI bus and must not be paired with the
+		 * unconditional pm_runtime_put_autosuspend() at "end:", which
+		 * would put without a matching get and underflow usage_count.
 		 */
 		spi_drv->nop_cmd_len = user_req->data_len;
 		SPI_CNSS_DBG(spi_drv, "%s: nop_cmd_len set to %u\n",
 			__func__, user_req->data_len);
-		ret = len;
-		goto end;
+		return len;
 	} else if (user_req->cmd == SET_CRF_RETRY) {
 		/*
 		 * Runtime-tunable CRF_V2 stale-IRQ retry count.
 		 * Equivalent to BT's BTSPI_SET_CRF_RETRY ioctl (0xBC04).
 		 * Value is passed in data_len field of spi_usr_request.
+		 *
+		 * See SET_NOP_LEN comment above: return directly, skip "end:".
 		 */
 		spi_drv->crf_retry_max = user_req->data_len;
 		SPI_CNSS_DBG(spi_drv, "%s: crf_retry_max set to %u\n",
 			     __func__, user_req->data_len);
-		ret = len;
-		goto end;
+		return len;
 	} else if (user_req->cmd == SET_MAX_FREQ) {
 		/*
 		 * Runtime-tunable SPI clock frequency.
 		 * Equivalent to BT's BTSPI_SET_MAX_FREQ ioctl (0xBC05).
 		 * Value is passed in data_len field of spi_usr_request, in Hz.
 		 * A value of 0 means keep the current driver default.
+		 *
+		 * See SET_NOP_LEN comment above: return directly, skip "end:".
 		 */
 		spi_drv->spi_max_freq = (u32)user_req->data_len * 1000000;
 		SPI_CNSS_DBG(spi_drv, "%s: spi_max_freq set to %u Hz\n",
 			__func__, spi_drv->spi_max_freq);
-		ret = len;
-		goto end;
+		return len;
 	} else {
 		SPI_CNSS_ERR(spi_drv,"%s: command not handled\n",__func__);
 		return -EINVAL;
