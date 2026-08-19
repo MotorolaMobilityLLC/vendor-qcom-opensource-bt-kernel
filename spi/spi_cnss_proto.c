@@ -2098,9 +2098,17 @@ static void spi_cnss_handle_work(struct work_struct *work)
 	}
 	//check HLEN/CLEN
 	if (spi_drv->client.CBUF_LEN > 0 && !spi_drv->read_pending) {
+		int ret;
 		SPI_CNSS_INFO(spi_drv, "%s: data available to read\n",__func__);
 		none_scheduled = false;
-		kthread_queue_work(spi_drv->kreader, &spi_drv->read_msg);
+		//kthread_queue_work(spi_drv->kreader, &spi_drv->read_msg);
+		mutex_lock(&spi_drv->read_lock);
+		spi_drv->read_pending = true;
+		ret = __spi_cnss_read_msg(spi_drv);
+		if (ret < 0) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError read failed\n",__func__);
+		}
+		mutex_unlock(&spi_drv->read_lock);
 	}
 	else if (spi_drv->read_pending) {
 		SPI_CNSS_INFO(spi_drv,"%s: read pending, read not scheduled\n",__func__);
