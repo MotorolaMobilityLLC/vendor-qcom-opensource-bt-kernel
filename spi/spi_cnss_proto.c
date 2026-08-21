@@ -2376,7 +2376,7 @@ static int spi_cnss_controller_init(struct spi_cnss_priv *spi_drv)
 	 * spi_cnss_irq() being called.  enable_irq_wake() tells the kernel to
 	 * keep this IRQ unmasked in the GIC wakeup domain so it can wake the system.
 	 */
-	//enable_irq_wake(spi_drv->irq);
+	enable_irq_wake(spi_drv->irq);
 
 	if (gpio_get_value(spi_drv->gpio)) {
 		SPI_CNSS_ERR(spi_drv, "%s: irq gpio is high which should not suppose to be high",
@@ -3627,7 +3627,6 @@ static int spi_cnss_runtime_suspend(struct device *dev)
 	}
 #endif
 	SPI_CNSS_ERR(spi_drv, "%s PID=%d\n", __func__, current->pid);
-	enable_irq_wake(spi_drv->irq);
 	return 0;
 }
 
@@ -3664,7 +3663,6 @@ static int spi_cnss_runtime_resume(struct device *dev)
 	return 0;
 #endif
 	SPI_CNSS_ERR(spi_drv, "%s PID=%d\n", __func__, current->pid);
-	disable_irq_wake(spi_drv->irq);
 	return 0;
 }
 
