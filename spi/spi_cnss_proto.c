@@ -1006,7 +1006,7 @@ err:
 static int spi_cnss_read_v2_crf(struct spi_cnss_priv *spi_drv)
 {
 	struct spi_transfer *xfer;
-	u8 ret, index, len_index;
+	int ret, index, len_index;
 	u32 addr, clen, hlen;
 	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
 	u8 *clen_rx_buf, *clen_tx_buf;
@@ -1541,36 +1541,46 @@ static int spi_cnss_allocate_init_memory(struct spi_cnss_priv *spi_drv)
 	int ret = 0;
 	SPI_CNSS_DBG(spi_drv, "%s\n",__func__);
 
-	spi_drv->mem_mngr.nop_cmd_buf = spi_cnss_kzalloc(spi_drv, NOP_CMD_LEN);
-	if (!spi_drv->mem_mngr.nop_cmd_buf) {;
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornop_cmd_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
+	if (!spi_drv->mem_mngr.nop_cmd_buf) {
+		spi_drv->mem_mngr.nop_cmd_buf = spi_cnss_kzalloc(spi_drv, NOP_CMD_LEN);
+		if (!spi_drv->mem_mngr.nop_cmd_buf) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornop_cmd_buf failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
 	}
 
-	spi_drv->mem_mngr.rx_payload = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
 	if (!spi_drv->mem_mngr.rx_payload) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
+		spi_drv->mem_mngr.rx_payload = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+		if (!spi_drv->mem_mngr.rx_payload) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
 	}
-	spi_drv->mem_mngr.register_tx_buf = spi_cnss_kzalloc(spi_drv, REG_TX_SIZE);
 	if (!spi_drv->mem_mngr.register_tx_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_tx_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
+		spi_drv->mem_mngr.register_tx_buf = spi_cnss_kzalloc(spi_drv, REG_TX_SIZE);
+		if (!spi_drv->mem_mngr.register_tx_buf) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_tx_buf failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
 	}
-	spi_drv->mem_mngr.register_rx_buf = spi_cnss_kzalloc(spi_drv, REG_RX_SIZE);
 	if (!spi_drv->mem_mngr.register_rx_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_rx_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
+		spi_drv->mem_mngr.register_rx_buf = spi_cnss_kzalloc(spi_drv, REG_RX_SIZE);
+		if (!spi_drv->mem_mngr.register_rx_buf) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_rx_buf failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
 	}
-	spi_drv->mem_mngr.rx_cmd_buf = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
 	if (!spi_drv->mem_mngr.rx_cmd_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
+		spi_drv->mem_mngr.rx_cmd_buf = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+		if (!spi_drv->mem_mngr.rx_cmd_buf) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
 	}
 err:
 	if (ret < 0) {
@@ -2927,6 +2937,12 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		 * unconditional pm_runtime_put_autosuspend() at "end:", which
 		 * would put without a matching get and underflow usage_count.
 		 */
+		if (user_req->data_len == 0 || user_req->data_len >= NOP_CMD_LEN) {
+			SPI_CNSS_ERR(spi_drv, "%s: invalid nop_cmd_len %u, must be [1,%u]\n",
+				     __func__, user_req->data_len, NOP_CMD_LEN - 1);
+			ret = -EINVAL;
+			goto end;
+		}
 		spi_drv->nop_cmd_len = user_req->data_len;
 		SPI_CNSS_DBG(spi_drv, "%s: nop_cmd_len set to %u\n",
 			__func__, user_req->data_len);
@@ -2939,6 +2955,12 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		 *
 		 * See SET_NOP_LEN comment above: return directly, skip "end:".
 		 */
+		if (user_req->data_len == 0 || user_req->data_len > 16) {
+			SPI_CNSS_ERR(spi_drv, "%s: invalid crf_retry_max %u, must be [1,16]\n",
+				     __func__, user_req->data_len);
+			ret = -EINVAL;
+			goto end;
+		}
 		spi_drv->crf_retry_max = user_req->data_len;
 		SPI_CNSS_DBG(spi_drv, "%s: crf_retry_max set to %u\n",
 			     __func__, user_req->data_len);
