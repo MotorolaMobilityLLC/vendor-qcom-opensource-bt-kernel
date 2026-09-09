@@ -1,12 +1,19 @@
 KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build
 M ?= $(shell pwd)
 
-M=$(PWD)
+ifeq ($(TARGET_SUPPORT), pebble)
+BT_ROOT=$(M)
+else
 BT_ROOT=$(KERNEL_SRC)/$(M)
+endif
 
 KBUILD_OPTIONS+=  BT_ROOT=$(BT_ROOT)
 
-all:
+
+all: modules
+
+%:
+
 	$(MAKE) -C $(KERNEL_SRC) M=$(M) modules $(KBUILD_OPTIONS)
 
 modules_install:

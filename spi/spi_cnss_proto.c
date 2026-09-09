@@ -197,15 +197,22 @@ static void spi_cnss_delete_packet(struct spi_cnss_priv *spi_drv, u8* buf, struc
 			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssError Err pm get sync, with err = %d\n",__func__,status);
 			pm_runtime_put_noidle(spi_drv->dev);
 			pm_runtime_set_suspended(spi_drv->dev);
-			//return status;
 		}
 #endif
 		SPI_CNSS_DBG(spi_drv, "%s: read pending\n",__func__);
 		usr->read_pending = false;
 		kthread_queue_work(spi_drv->kreader, &spi_drv->read_msg);
 #ifdef CONFIG_SLEEP
-		pm_runtime_mark_last_busy(spi_drv->dev);
-		pm_runtime_put_autosuspend(spi_drv->dev);
+		/*
+		 * Only put back the reference we actually got above.  On
+		 * get_sync() failure the get was already rebalanced with
+		 * pm_runtime_put_noidle(), so putting again here would be an
+		 * extra put with no matching get and underflow usage_count.
+		 */
+		if (status >= 0) {
+			pm_runtime_mark_last_busy(spi_drv->dev);
+			pm_runtime_put_autosuspend(spi_drv->dev);
+		}
 #endif
 	}
 
@@ -999,7 +1006,7 @@ err:
 static int spi_cnss_read_v2_crf(struct spi_cnss_priv *spi_drv)
 {
 	struct spi_transfer *xfer;
-	u8 ret, index, len_index;
+	int ret, index, len_index;
 	u32 addr, clen, hlen;
 	SPI_CNSS_DBG(spi_drv,"%s\n",__func__);
 	u8 *clen_rx_buf, *clen_tx_buf;
@@ -1534,36 +1541,46 @@ static int spi_cnss_allocate_init_memory(struct spi_cnss_priv *spi_drv)
 	int ret = 0;
 	SPI_CNSS_DBG(spi_drv, "%s\n",__func__);
 
-	spi_drv->mem_mngr.nop_cmd_buf = spi_cnss_kzalloc(spi_drv, NOP_CMD_LEN);
-	if (!spi_drv->mem_mngr.nop_cmd_buf) {;
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornop_cmd_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
+	if (!spi_drv->mem_mngr.nop_cmd_buf) {
+		spi_drv->mem_mngr.nop_cmd_buf = spi_cnss_kzalloc(spi_drv, NOP_CMD_LEN);
+		if (!spi_drv->mem_mngr.nop_cmd_buf) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrornop_cmd_buf failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
 	}
 
-	spi_drv->mem_mngr.rx_payload = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
 	if (!spi_drv->mem_mngr.rx_payload) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
+		spi_drv->mem_mngr.rx_payload = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+		if (!spi_drv->mem_mngr.rx_payload) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_payload failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
 	}
-	spi_drv->mem_mngr.register_tx_buf = spi_cnss_kzalloc(spi_drv, REG_TX_SIZE);
 	if (!spi_drv->mem_mngr.register_tx_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_tx_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
+		spi_drv->mem_mngr.register_tx_buf = spi_cnss_kzalloc(spi_drv, REG_TX_SIZE);
+		if (!spi_drv->mem_mngr.register_tx_buf) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_tx_buf failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
 	}
-	spi_drv->mem_mngr.register_rx_buf = spi_cnss_kzalloc(spi_drv, REG_RX_SIZE);
 	if (!spi_drv->mem_mngr.register_rx_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_rx_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
+		spi_drv->mem_mngr.register_rx_buf = spi_cnss_kzalloc(spi_drv, REG_RX_SIZE);
+		if (!spi_drv->mem_mngr.register_rx_buf) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorregister_rx_buf failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
 	}
-	spi_drv->mem_mngr.rx_cmd_buf = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
 	if (!spi_drv->mem_mngr.rx_cmd_buf) {
-		SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
-		ret = -ENOMEM;
-		goto err;
+		spi_drv->mem_mngr.rx_cmd_buf = spi_cnss_kzalloc(spi_drv, CONTEXT_BUF_SIZE + FREAD_TX_SIZE);
+		if (!spi_drv->mem_mngr.rx_cmd_buf) {
+			SPI_CNSS_ERR(spi_drv, "%s:SpiCnssErrorrx_cmd_buf failed\n",__func__);
+			ret = -ENOMEM;
+			goto err;
+		}
 	}
 err:
 	if (ret < 0) {
@@ -1733,6 +1750,20 @@ static int spi_cnss_read_context_info(struct spi_cnss_priv *spi_drv, bool is_irq
 			 */
 			int crf_retry;
 			u32 seq_before = 0;
+
+			/*
+			 * Unconditional trace of the IRQ sequence count on every
+			 * entry into the V2 retry path, independent of which retry
+			 * branch below ends up firing. Grep this single line to see
+			 * exactly how many IRQs arrived and when, instead of piecing
+			 * it together from the conditional stale/new-IRQ messages.
+			 * is_irq is always true here (guarded by the outer "if
+			 * (is_irq && ...)"), so it is not logged - it would add no
+			 * information.
+			 */
+			SPI_CNSS_ERR(spi_drv, "%s: entry irq_seq=%u gpio=%d\n",
+				__func__, atomic_read(&spi_drv->irq_seq),
+				gpio_get_value(spi_drv->gpio));
 
 			for (crf_retry = 0; crf_retry <= (int)spi_drv->crf_retry_max; crf_retry++) {
 				if (crf_retry > 0)
@@ -2369,7 +2400,7 @@ static int spi_cnss_controller_init(struct spi_cnss_priv *spi_drv)
 	 * spi_cnss_irq() being called.  enable_irq_wake() tells the kernel to
 	 * keep this IRQ unmasked in the GIC wakeup domain so it can wake the system.
 	 */
-	//enable_irq_wake(spi_drv->irq);
+	enable_irq_wake(spi_drv->irq);
 
 	if (gpio_get_value(spi_drv->gpio)) {
 		SPI_CNSS_ERR(spi_drv, "%s: irq gpio is high which should not suppose to be high",
@@ -2914,35 +2945,53 @@ static ssize_t spi_cnss_write(struct file *filp, const char __user *buf, size_t 
 		 * Runtime-tunable NOP buffer length.  Valid range: [1, 99].
 		 * Equivalent to BT's BTSPI_SET_NOP_LEN ioctl (0xBC03).
 		 * Value is passed in data_len field of spi_usr_request.
+		 *
+		 * Returns directly (not via "end:") since this command never
+		 * touches the SPI bus and must not be paired with the
+		 * unconditional pm_runtime_put_autosuspend() at "end:", which
+		 * would put without a matching get and underflow usage_count.
 		 */
+		if (user_req->data_len == 0 || user_req->data_len >= NOP_CMD_LEN) {
+			SPI_CNSS_ERR(spi_drv, "%s: invalid nop_cmd_len %u, must be [1,%u]\n",
+				     __func__, user_req->data_len, NOP_CMD_LEN - 1);
+			ret = -EINVAL;
+			goto end;
+		}
 		spi_drv->nop_cmd_len = user_req->data_len;
 		SPI_CNSS_DBG(spi_drv, "%s: nop_cmd_len set to %u\n",
 			__func__, user_req->data_len);
-		ret = len;
-		goto end;
+		return len;
 	} else if (user_req->cmd == SET_CRF_RETRY) {
 		/*
 		 * Runtime-tunable CRF_V2 stale-IRQ retry count.
 		 * Equivalent to BT's BTSPI_SET_CRF_RETRY ioctl (0xBC04).
 		 * Value is passed in data_len field of spi_usr_request.
+		 *
+		 * See SET_NOP_LEN comment above: return directly, skip "end:".
 		 */
+		if (user_req->data_len == 0 || user_req->data_len > 16) {
+			SPI_CNSS_ERR(spi_drv, "%s: invalid crf_retry_max %u, must be [1,16]\n",
+				     __func__, user_req->data_len);
+			ret = -EINVAL;
+			goto end;
+		}
 		spi_drv->crf_retry_max = user_req->data_len;
 		SPI_CNSS_DBG(spi_drv, "%s: crf_retry_max set to %u\n",
 			     __func__, user_req->data_len);
-		ret = len;
-		goto end;
+		return len;
 	} else if (user_req->cmd == SET_MAX_FREQ) {
 		/*
 		 * Runtime-tunable SPI clock frequency.
 		 * Equivalent to BT's BTSPI_SET_MAX_FREQ ioctl (0xBC05).
 		 * Value is passed in data_len field of spi_usr_request, in Hz.
 		 * A value of 0 means keep the current driver default.
+		 *
+		 * See SET_NOP_LEN comment above: return directly, skip "end:".
 		 */
 		spi_drv->spi_max_freq = (u32)user_req->data_len * 1000000;
 		SPI_CNSS_DBG(spi_drv, "%s: spi_max_freq set to %u Hz\n",
 			__func__, spi_drv->spi_max_freq);
-		ret = len;
-		goto end;
+		return len;
 	} else {
 		SPI_CNSS_ERR(spi_drv,"%s: command not handled\n",__func__);
 		return -EINVAL;
@@ -3083,6 +3132,13 @@ static ssize_t spi_cnss_read(struct file *filp, char __user *buf, size_t count, 
 		cp.flow_id = tmp_pkt.flow_id;
 		SPI_CNSS_DBG(spi_drv,"%s: data_len = %d, proto_ind= %x, endpoint= %d, flow_id= %d spi cnss ipc= %d\n",
 					__func__, cp.data_len, cp.proto_ind, cp.end_point, cp.flow_id, spi_drv->ipc_log_enable);
+		if (cp.reserved[1] > 0 && cp.data_len > cp.reserved[1]) {
+			SPI_CNSS_ERR(spi_drv,"%s: data_len %u exceeds user buffer %u, dropping packet\n",
+					__func__, cp.data_len, cp.reserved[1]);
+			spi_cnss_delete_packet(spi_drv, tmp_pkt.data_buf, usr);
+			mutex_unlock(&spi_drv->read_lock);
+			return -EMSGSIZE;
+		}
 		ret = copy_to_user(buf, &cp, sizeof(struct spi_client_request));
 		if (ret) {
 			SPI_CNSS_ERR(spi_drv,"%s: copy to user cp failed\n",__func__);
@@ -3614,7 +3670,6 @@ static int spi_cnss_runtime_suspend(struct device *dev)
 	}
 #endif
 	SPI_CNSS_ERR(spi_drv, "%s PID=%d\n", __func__, current->pid);
-	enable_irq_wake(spi_drv->irq);
 	return 0;
 }
 
@@ -3651,7 +3706,6 @@ static int spi_cnss_runtime_resume(struct device *dev)
 	return 0;
 #endif
 	SPI_CNSS_ERR(spi_drv, "%s PID=%d\n", __func__, current->pid);
-	disable_irq_wake(spi_drv->irq);
 	return 0;
 }
 
